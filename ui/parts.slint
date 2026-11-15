@@ -1,0 +1,109 @@
+// Small pieces the bands share: the state dot, the Portable chip, a line with a dot, a note.
+
+import { Theme, Type, Chamfer, TipArea, Icon, Icons } from "@vibeware";
+
+// A state as a dot (an octagon: 0/45/90 degrees only): ok green, warning amber, broken red,
+// checking, quiet and unknown hollow.
+export component StateDot inherits Rectangle {
+    in property <int> state;
+    in property <length> size: 8px;
+    width: root.size;
+    height: root.size;
+    accessible-role: none;
+    property <color> c: root.state == 1 ? Theme.ok : root.state == 3 ? Theme.warn : root.state == 4 ? Theme.danger : Theme.ink-3;
+    property <bool> filled: root.state == 1 || root.state == 3 || root.state == 4;
+    Path {
+        width: 100%;
+        height: 100%;
+        viewbox-x: 0.5;
+        viewbox-y: 0.5;
+        viewbox-width: 7;
+        viewbox-height: 7;
+        commands: "M 2.5 0.5 L 5.5 0.5 L 7.5 2.5 L 7.5 5.5 L 5.5 7.5 L 2.5 7.5 L 0.5 5.5 L 0.5 2.5 Z";
+        fill: root.filled ? root.c : transparent;
+        stroke: root.c;
+        stroke-width: 1px;
+    }
+}
+// "Portable": the copy runs from a stick, settings and jobs beside the exe.
+export component Chip inherits Rectangle {
+    in property <string> text;
+    in property <string> tooltip;
+    height: 22px;
+    width: lay.preferred-width;
+    accessible-role: AccessibleRole.text;
+    accessible-label: root.text;
+    accessible-description: root.tooltip;
+    Chamfer {
+        width: 100%;
+        height: 100%;
+        stroke: Theme.line-strong;
+        cut: 5px;
+    }
+    lay := HorizontalLayout {
+        padding-left: 8px;
+        padding-right: 8px;
+        Text {
+            text: root.text;
+            font-family: Type.mono;
+            font-size: Type.small;
+            color: Theme.ink-2;
+            vertical-alignment: center;
+            accessible-role: none;
+        }
+    }
+    TipArea { tooltip: root.tooltip; }
+}
+
+// A line led by a state dot; the text wraps. One accessibility node: the line itself.
+export component DotLine inherits HorizontalLayout {
+    in property <int> state;
+    in property <string> text;
+    in property <string> label;
+    in property <bool> strong;
+    spacing: 8px;
+    accessible-role: AccessibleRole.text;
+    accessible-label: root.label;
+    accessible-value: root.text;
+    VerticalLayout {
+        alignment: start;
+        padding-top: 5px;
+        StateDot { state: root.state; }
+    }
+    Text {
+        text: root.text;
+        font-size: Type.small;
+        font-weight: root.strong ? Type.strong : Type.regular;
+        color: root.state == 4 ? Theme.danger-text : root.state == 3 ? Theme.warn-text : Theme.ink-2;
+        wrap: word-wrap;
+        horizontal-stretch: 1;
+        min-width: 0px;
+        min-height: self.preferred-height;
+        accessible-role: none;
+    }
+}
+
+// A quiet note with an icon (advice, warnings).
+export component Note inherits HorizontalLayout {
+    in property <string> text;
+    in property <string> icon: Icons.info;
+    in property <color> tint: Theme.ink-3;
+    spacing: 8px;
+    accessible-role: AccessibleRole.text;
+    accessible-label: root.text;
+    VerticalLayout {
+        alignment: start;
+        padding-top: 1px;
+        Icon { path: root.icon; tint: root.tint; }
+    }
+    Text {
+        text: root.text;
+        font-size: Type.small;
+        color: Theme.as-text(root.tint);
+        wrap: word-wrap;
+        horizontal-stretch: 1;
+        min-width: 0px;
+        min-height: self.preferred-height;
+        accessible-role: none;
+    }
+}

@@ -1,0 +1,380 @@
+// The window's three bands: Source and Destination side by side, Progress under them. They
+// draw; Rust decides every word and every state.
+
+import { Theme, Type, Icons, Button, ButtonKind, Select, SectionLabel, ProgressBar } from "@vibeware";
+import { StateDot, DotLine, Note } from "parts.slint";
+import { AppIcons } from "app-icons.slint";
+import { TierRow, Count } from "types.slint";
+
+// A title and a mono path under it, both cut with an ellipsis when long.
+component Picked inherits VerticalLayout {
+    in property <string> title;
+    in property <string> path;
+    in property <string> label;
+    spacing: 2px;
+    accessible-role: AccessibleRole.text;
+    accessible-label: root.label;
+    accessible-value: root.title + (root.path != "" ? " · " + root.path : "");
+    Text {
+        text: root.title;
+        font-size: Type.body;
+        font-weight: Type.strong;
+        color: root.title == "" ? Theme.ink-3 : Theme.ink;
+        overflow: elide;
+        min-width: 0px;
+        accessible-role: none;
+    }
+    if root.path != "": Text {
+        text: root.path;
+        font-family: Type.mono;
+        font-size: Type.small;
+        color: Theme.ink-2;
+        overflow: elide;
+        min-width: 0px;
+        accessible-role: none;
+    }
+}
+
+export component SourceBand inherits VerticalLayout {
+    in property <[string]> profiles;
+    in property <[string]> volumes;
+    in property <int> profile-pick: -1;
+    in property <int> volume-pick: -1;
+    in property <string> lists-note;
+    in property <string> title;
+    in property <string> path;
+    in property <string> disk;
+    in property <int> check-state;
+    in property <string> check;
+    in property <bool> health-shown;
+    in property <int> health-state;
+    in property <string> health;
+    in property <string> health-advice;
+    in property <bool> locked;
+    in property <bool> inert;
+    callback pick-folder();
+    callback profile-picked(int);
+    callback volume-picked(int);
+    callback lists-again();
+
+    padding-left: 14px;
+    padding-right: 14px;
+    padding-top: 12px;
+    padding-bottom: 12px;
+    spacing: 8px;
+    SectionLabel { text: "SOURCE"; }
+    HorizontalLayout {
+        spacing: 8px;
+        alignment: start;
+        Button {
+            text: "Folder…";
+            icon: Icons.folder;
+            tooltip: "A folder on a local disk";
+            enabled: !root.locked;
+            inert: root.inert;
+            clicked => { root.pick-folder(); }
+        }
+        Select {
+            width: 150px;
+            label: "Profile";
+            placeholder: "Profile";
+            options: root.profiles;
+            selected: root.profile-pick;
+            controlled: true;
+            inert: root.inert || root.locked;
+            empty-text: root.lists-note;
+            footer: "Look again";
+            footer-icon: Icons.refresh;
+            changed(i) => { root.profile-picked(i); }
+            footer-clicked => { root.lists-again(); }
+        }
+        Select {
+            width: 150px;
+            label: "Volume";
+            placeholder: "Volume";
+            options: root.volumes;
+            selected: root.volume-pick;
+            controlled: true;
+            inert: root.inert || root.locked;
+            empty-text: root.lists-note;
+            footer: "Look again";
+            footer-icon: Icons.refresh;
+            changed(i) => { root.volume-picked(i); }
+            footer-clicked => { root.lists-again(); }
+        }
+    }
+    Picked {
+        label: "Source";
+        title: root.title == "" ? "No source picked yet" : root.title;
+        path: root.path;
+    }
+    if root.disk != "": Text {
+        text: root.disk;
+        font-size: Type.small;
+        color: Theme.ink-2;
+        overflow: elide;
+        min-width: 0px;
+        accessible-role: AccessibleRole.text;
+        accessible-label: "Source disk";
+    }
+    if root.check != "": DotLine {
+        label: "Source check";
+        state: root.check-state;
+        text: root.check;
+    }
+    if root.health-shown: DotLine {
+        label: "Drive health";
+        state: root.health-state;
+        text: root.health;
+        strong: root.health-state >= 3;
+    }
+    if root.health-advice != "": Note {
+        text: root.health-advice;
+        icon: Icons.alert;
+        tint: Theme.danger;
+    }
+    Rectangle { vertical-stretch: 1; }
+}
+
+export component DestBand inherits VerticalLayout {
+    in property <string> path;
+    in property <string> free;
+    in property <int> check-state;
+    in property <string> check;
+    in property <[string]> warnings;
+    in property <bool> locked;
+    in property <bool> inert;
+    callback pick();
+
+    padding-left: 14px;
+    padding-right: 14px;
+    padding-top: 12px;
+    padding-bottom: 12px;
+    spacing: 8px;
+    SectionLabel { text: "DESTINATION"; }
+    HorizontalLayout {
+        alignment: start;
+        Button {
+            text: "Choose…";
+            icon: Icons.folder-open;
+            tooltip: "A folder on another disk, or a share";
+            enabled: !root.locked;
+            inert: root.inert;
+            clicked => { root.pick(); }
+        }
+    }
+    Picked {
+        label: "Destination";
+        title: root.path == "" ? "No destination picked yet" : root.path;
+        path: root.free;
+    }
+    if root.check != "": DotLine {
+        label: "Destination check";
+        state: root.check-state;
+        text: root.check;
+    }
+    for w in root.warnings: Note {
+        text: w;
+        icon: Icons.alert;
+        tint: Theme.warn;
+    }
+    Rectangle { vertical-stretch: 1; }
+}
+
+// One tier: its name, its counts, a thin bar. One accessibility node per row.
+component TierLine inherits Rectangle {
+    in property <TierRow> r;
+    height: 30px;
+    accessible-role: list-item;
+    accessible-label: root.r.name;
+    accessible-description: root.r.line;
+    HorizontalLayout {
+        spacing: 12px;
+        VerticalLayout {
+            alignment: center;
+            StateDot { state: root.r.state; }
+        }
+        Text {
+            text: root.r.name;
+            width: 230px;
+            font-size: Type.small;
+            font-weight: root.r.current ? Type.strong : Type.regular;
+            color: Theme.ink;
+            vertical-alignment: center;
+            overflow: elide;
+            accessible-role: none;
+        }
+        VerticalLayout {
+            alignment: center;
+            width: 140px;
+            ProgressBar { value: root.r.progress; }
+        }
+        Text {
+            text: root.r.line;
+            font-family: Type.mono;
+            font-size: Type.small;
+            color: Theme.ink-2;
+            vertical-alignment: center;
+            overflow: elide;
+            horizontal-stretch: 1;
+            min-width: 0px;
+            accessible-role: none;
+        }
+    }
+}
+
+component CountTile inherits VerticalLayout {
+    in property <Count> c;
+    spacing: 2px;
+    horizontal-stretch: 1;
+    accessible-role: AccessibleRole.text;
+    accessible-label: root.c.label;
+    accessible-value: root.c.value;
+    Text {
+        text: root.c.label;
+        font-size: Type.small;
+        color: Theme.ink-3;
+        overflow: elide;
+        min-width: 0px;
+        accessible-role: none;
+    }
+    Text {
+        text: root.c.value;
+        font-family: Type.mono;
+        font-size: Type.body;
+        font-weight: Type.strong;
+        color: root.c.state == 4 ? Theme.danger-text : root.c.state == 3 ? Theme.warn-text : root.c.state == 1 ? Theme.ok-text : Theme.ink;
+        accessible-role: none;
+    }
+}
+
+export component ProgressBand inherits VerticalLayout {
+    // 0 nothing to do yet, 1 ready, 2 starting, 3 running, 4 paused, 5 ended, 6 stopping
+    in property <int> phase;
+    in property <bool> can-start;
+    in property <bool> start-shield;
+    in property <string> start-tip;
+    in property <bool> resume-enabled: true;
+    in property <string> resume-label: "Resume";
+    in property <bool> report-enabled;
+    in property <string> pass;
+    in property <string> bytes;
+    in property <int> banner-state;
+    in property <string> banner;
+    in property <string> waiting;
+    in property <[TierRow]> tiers;
+    in property <[Count]> counts;
+    in property <string> current;
+    in property <string> advice;
+    in property <bool> inert;
+    callback start();
+    callback pause();
+    callback resume();
+    callback stop();
+    callback save-report();
+
+    padding-left: 14px;
+    padding-right: 14px;
+    padding-top: 12px;
+    padding-bottom: 12px;
+    spacing: 8px;
+    HorizontalLayout {
+        spacing: 8px;
+        SectionLabel { text: "PROGRESS"; horizontal-stretch: 1; }
+        if root.phase <= 2 || root.phase == 5: Button {
+            text: root.phase == 2 ? "Starting…" : root.phase == 5 ? "Start again" : "Start";
+            icon: root.start-shield ? AppIcons.shield : Icons.download;
+            kind: ButtonKind.primary;
+            tooltip: root.start-tip;
+            enabled: root.can-start && (root.phase == 1 || root.phase == 5);
+            inert: root.inert;
+            clicked => { root.start(); }
+        }
+        if root.phase == 3: Button {
+            text: "Pause";
+            icon: Icons.pause;
+            tooltip: "Pause between reads (the current read finishes or times out)";
+            inert: root.inert;
+            clicked => { root.pause(); }
+        }
+        if root.phase == 4: Button {
+            text: root.resume-label;
+            icon: root.resume-label == "Ask again" ? AppIcons.shield : Icons.download;
+            kind: ButtonKind.primary;
+            enabled: root.resume-enabled;
+            inert: root.inert;
+            clicked => { root.resume(); }
+        }
+        if root.phase == 3 || root.phase == 4: Button {
+            text: "Stop";
+            icon: Icons.stop;
+            kind: ButtonKind.ghost;
+            tooltip: "End the rescue: what is copied stays";
+            inert: root.inert;
+            clicked => { root.stop(); }
+        }
+        Button {
+            text: "Save report…";
+            icon: AppIcons.report;
+            enabled: root.report-enabled;
+            tooltip: root.phase == 3 || root.phase == 4 ? "A partial report: the rescue is still running" : "What was not copied, and why";
+            inert: root.inert;
+            clicked => { root.save-report(); }
+        }
+    }
+    HorizontalLayout {
+        spacing: 16px;
+        Text {
+            text: root.pass;
+            font-size: Type.small;
+            font-weight: Type.strong;
+            color: Theme.ink;
+            overflow: elide;
+            min-width: 0px;
+            horizontal-stretch: 1;
+            accessible-role: AccessibleRole.text;
+            accessible-label: "Pass";
+        }
+        Text {
+            text: root.bytes;
+            font-family: Type.mono;
+            font-size: Type.small;
+            color: Theme.ink-2;
+            horizontal-alignment: right;
+            accessible-role: AccessibleRole.text;
+            accessible-label: "Bytes";
+        }
+    }
+    if root.banner != "": DotLine {
+        label: "Paused";
+        state: root.banner-state;
+        text: root.banner;
+        strong: true;
+    }
+    if root.waiting != "": DotLine {
+        label: "Windows is waiting";
+        state: 4;
+        text: root.waiting;
+        strong: true;
+    }
+    VerticalLayout {
+        for t in root.tiers: TierLine { r: t; }
+    }
+    if root.counts.length > 0: HorizontalLayout {
+        spacing: 16px;
+        padding-top: 4px;
+        for c in root.counts: CountTile { c: c; }
+    }
+    if root.current != "": Text {
+        text: root.current;
+        font-family: Type.mono;
+        font-size: Type.small;
+        color: Theme.ink-2;
+        overflow: elide;
+        min-width: 0px;
+        accessible-role: AccessibleRole.text;
+        accessible-label: "Now reading";
+    }
+    if root.advice != "": Note { text: root.advice; }
+    Rectangle { vertical-stretch: 1; }
+}

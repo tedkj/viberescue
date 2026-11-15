@@ -1,0 +1,376 @@
+// VibeRescue's main window: Source and Destination side by side, Progress under them, the
+// status line. Layout and drawing only; every decision is made in Rust.
+
+import { Theme, Type, Icons, IconButton, TipLayer, Toast, ToastKind } from "@vibeware";
+import { Brand, AboutDialog, CheckRow } from "brand.slint";
+import { Chip } from "parts.slint";
+import { SourceBand, DestBand, ProgressBand } from "bands.slint";
+import { ResumeDialog, StopDialog, SaveReportDialog, CloseDialog, UnprovenDialog, EndDialog } from "dialogs.slint";
+import { TierRow, Count } from "types.slint";
+
+export { TierRow, Count }
+
+export struct ToastItem {
+    id: int,
+    text: string,
+    kind: ToastKind,
+    action: string,
+}
+
+export component AppWindow inherits Window {
+    // A constant title: never a name from outside.
+    title: "VibeRescue";
+    icon: @image-url("../assets/app-128.png");
+    preferred-width: 1000px;
+    preferred-height: 680px;
+    min-width: 860px;
+    min-height: 620px;
+    // The bands' colour: it covers most of the window (one fill per frame). The bars draw their own.
+    background: Theme.surface;
+    default-font-family: Type.ui;
+    default-font-size: Type.small;
+    default-font-weight: Type.regular;
+
+    in property <string> version;
+    in property <string> status-left;
+    in property <string> status-right;
+    in property <[ToastItem]> toasts;
+    in-out property <bool> about-open;
+    // 0 none, 2 resume offer, 3 stop, 4 save report, 5 close while running, 6 cannot prove
+    // different disks, 7 keep or delete the job file at a job's end.
+    in-out property <int> dialog;
+    property <bool> dialog-open: root.about-open || root.dialog != 0;
+    in property <bool> portable;
+    in property <string> portable-tip;
+
+    // ---- source ----
+    in property <[string]> profiles;
+    in property <[string]> volumes;
+    in property <int> profile-pick: -1;
+    in property <int> volume-pick: -1;
+    in property <string> lists-note;
+    in property <string> source-title;
+    in property <string> source-path;
+    in property <string> source-disk;
+    in property <int> source-state;
+    in property <string> source-check;
+    in property <bool> health-shown;
+    in property <int> health-state;
+    in property <string> health;
+    in property <string> health-advice;
+    // ---- destination ----
+    in property <string> dest-path;
+    in property <string> dest-free;
+    in property <int> dest-state;
+    in property <string> dest-check;
+    in property <[string]> dest-warnings;
+    // ---- progress ----
+    in property <int> phase;
+    in property <bool> can-start;
+    in property <bool> start-shield;
+    in property <string> start-tip;
+    in property <bool> resume-enabled: true;
+    in property <string> resume-label: "Resume";
+    in property <bool> report-enabled;
+    in property <string> pass;
+    in property <string> bytes;
+    in property <int> banner-state;
+    in property <string> banner;
+    in property <string> waiting;
+    in property <[TierRow]> tiers;
+    in property <[Count]> counts;
+    in property <string> current;
+    in property <string> advice;
+    // ---- dialogs ----
+    in property <string> resume-text;
+    in property <string> resume-note;
+    in-out property <string> report-customer;
+    in-out property <string> report-tech;
+    in property <bool> report-busy;
+    in property <string> close-text;
+    in property <string> unproven-text;
+    in property <string> unproven-cancel-text: "Pick another";
+    in property <string> unproven-confirm-text: "Start anyway";
+    in property <string> end-title;
+    in property <string> end-text;
+    in property <string> end-note;
+    in property <string> end-choice;
+    in property <string> end-keep-text;
+    in property <string> end-delete-text;
+
+    // About's version line and its install check (the controller's words and states).
+    in property <string> about-line;
+    in property <[CheckRow]> check-rows;
+    in property <bool> checking;
+    in property <bool> checked;
+
+    callback toggle-theme();
+    // About: "Check this install" pressed (the controller runs it on a worker, once at a time),
+    // and the website link.
+    callback check-install();
+    callback open-site();
+    callback toast-action(int);
+    callback toast-dismissed(int);
+    // A dialog closed: toasts behind it get their full time again (a toast in sight but out of
+    // reach must not expire).
+    callback dialogs-closed();
+    callback copy-text(string) -> bool;
+    callback pick-folder();
+    callback profile-picked(int);
+    callback volume-picked(int);
+    callback lists-again();
+    callback pick-dest();
+    callback start();
+    callback pause();
+    callback resume();
+    callback stop();
+    callback stop-confirm();
+    callback save-report();
+    callback report-customer-edited(string);
+    callback report-tech-edited(string);
+    callback report-confirm();
+    callback resume-offer-accept();
+    callback resume-offer-later();
+    callback resume-offer-forget();
+    callback close-confirm();
+    callback unproven-confirm();
+    callback unproven-cancel();
+    callback end-keep();
+    callback end-delete();
+
+    changed dialog-open => {
+        if (!self.dialog-open) {
+            root.dialogs-closed();
+        }
+    }
+
+    VerticalLayout {
+        // ---- the bar ----
+        Rectangle {
+            height: 48px;
+            background: Theme.bg;
+            HorizontalLayout {
+                padding-left: 14px;
+                padding-right: 10px;
+                spacing: 8px;
+                Brand {}
+                Rectangle { horizontal-stretch: 1; }
+                if root.portable: VerticalLayout {
+                    alignment: center;
+                    Chip { text: "Portable"; tooltip: root.portable-tip; }
+                }
+                VerticalLayout {
+                    alignment: center;
+                    IconButton {
+                        icon: Icons.theme;
+                        label: "Theme";
+                        tooltip: Theme.dark ? "Light theme" : "Dark theme";
+                        inert: root.dialog-open;
+                        clicked => { root.toggle-theme(); }
+                    }
+                }
+                VerticalLayout {
+                    alignment: center;
+                    IconButton {
+                        icon: Icons.info;
+                        label: "About";
+                        tooltip: "About VibeRescue";
+                        inert: root.dialog-open;
+                        clicked => { root.about-open = true; }
+                    }
+                }
+            }
+        }
+        Rectangle { height: 1px; background: Theme.line; }
+
+        // ---- source | destination ----
+        HorizontalLayout {
+            SourceBand {
+                horizontal-stretch: 11;
+                preferred-width: 0px;
+                min-width: 0px;
+                profiles: root.profiles;
+                volumes: root.volumes;
+                profile-pick: root.profile-pick;
+                volume-pick: root.volume-pick;
+                lists-note: root.lists-note;
+                title: root.source-title;
+                path: root.source-path;
+                disk: root.source-disk;
+                check-state: root.source-state;
+                check: root.source-check;
+                health-shown: root.health-shown;
+                health-state: root.health-state;
+                health: root.health;
+                health-advice: root.health-advice;
+                locked: root.phase >= 2 && root.phase != 5;
+                inert: root.dialog-open;
+                pick-folder => { root.pick-folder(); }
+                profile-picked(i) => { root.profile-picked(i); }
+                volume-picked(i) => { root.volume-picked(i); }
+                lists-again => { root.lists-again(); }
+            }
+            Rectangle { width: 1px; background: Theme.line; }
+            DestBand {
+                horizontal-stretch: 9;
+                preferred-width: 0px;
+                min-width: 0px;
+                path: root.dest-path;
+                free: root.dest-free;
+                check-state: root.dest-state;
+                check: root.dest-check;
+                warnings: root.dest-warnings;
+                locked: root.phase >= 2 && root.phase != 5;
+                inert: root.dialog-open;
+                pick => { root.pick-dest(); }
+            }
+        }
+        Rectangle { height: 1px; background: Theme.line; }
+
+        // ---- progress ----
+        ProgressBand {
+            vertical-stretch: 1;
+            phase: root.phase;
+            can-start: root.can-start;
+            start-shield: root.start-shield;
+            start-tip: root.start-tip;
+            resume-enabled: root.resume-enabled;
+            resume-label: root.resume-label;
+            report-enabled: root.report-enabled;
+            pass: root.pass;
+            bytes: root.bytes;
+            banner-state: root.banner-state;
+            banner: root.banner;
+            waiting: root.waiting;
+            tiers: root.tiers;
+            counts: root.counts;
+            current: root.current;
+            advice: root.advice;
+            inert: root.dialog-open;
+            start => { root.start(); }
+            pause => { root.pause(); }
+            resume => { root.resume(); }
+            stop => { root.stop(); }
+            save-report => { root.save-report(); }
+        }
+
+        // ---- the status line ----
+        Rectangle { height: 1px; background: Theme.line; }
+        Rectangle {
+            height: 26px;
+            background: Theme.bg;
+            HorizontalLayout {
+                padding-left: 14px;
+                padding-right: 14px;
+                spacing: 12px;
+                Text {
+                    text: root.status-left;
+                    font-family: Type.mono;
+                    color: Theme.ink-3;
+                    vertical-alignment: center;
+                    overflow: elide;
+                    horizontal-stretch: 1;
+                    min-width: 0px;
+                }
+                Text { text: root.status-right; font-family: Type.mono; color: Theme.warn-text; vertical-alignment: center; }
+            }
+        }
+    }
+
+    // Toasts, bottom right, newest at the bottom, above the status line. In sight behind a
+    // dialog (under its scrim), out of the Tab order there.
+    VerticalLayout {
+        x: root.width - self.width - 14px;
+        y: root.height - self.height - 40px;
+        width: 380px;
+        height: self.preferred-height;
+        spacing: 8px;
+        for t in root.toasts: Toast {
+            text: t.text;
+            kind: t.kind;
+            action: t.action;
+            inert: root.dialog-open;
+            action-clicked => { root.toast-action(t.id); }
+            dismissed => { root.toast-dismissed(t.id); }
+            copy => { root.copy-text(t.text) }
+        }
+    }
+
+    if root.dialog == 2: ResumeDialog {
+        width: root.width;
+        height: root.height;
+        text: root.resume-text;
+        note: root.resume-note;
+        resume => { root.resume-offer-accept(); }
+        later => { root.resume-offer-later(); }
+        forget => { root.resume-offer-forget(); }
+    }
+
+    if root.dialog == 3: StopDialog {
+        width: root.width;
+        height: root.height;
+        confirmed => { root.stop-confirm(); }
+        cancelled => { root.dialog = 0; }
+    }
+
+    if root.dialog == 4: SaveReportDialog {
+        width: root.width;
+        height: root.height;
+        customer <=> root.report-customer;
+        tech <=> root.report-tech;
+        partial: root.phase == 3 || root.phase == 4;
+        busy: root.report-busy;
+        customer-edited(t) => { root.report-customer-edited(t); }
+        tech-edited(t) => { root.report-tech-edited(t); }
+        confirmed => { root.report-confirm(); }
+        cancelled => { root.dialog = 0; }
+    }
+
+    if root.dialog == 5: CloseDialog {
+        width: root.width;
+        height: root.height;
+        text: root.close-text;
+        confirmed => { root.close-confirm(); }
+        cancelled => { root.dialog = 0; }
+    }
+
+    if root.dialog == 6: UnprovenDialog {
+        width: root.width;
+        height: root.height;
+        text: root.unproven-text;
+        cancel-text: root.unproven-cancel-text;
+        confirm-text: root.unproven-confirm-text;
+        confirmed => { root.unproven-confirm(); }
+        cancelled => { root.unproven-cancel(); }
+    }
+
+    if root.dialog == 7: EndDialog {
+        width: root.width;
+        height: root.height;
+        title: root.end-title;
+        text: root.end-text;
+        note: root.end-note;
+        choice: root.end-choice;
+        keep-text: root.end-keep-text;
+        delete-text: root.end-delete-text;
+        keep => { root.end-keep(); }
+        delete-file => { root.end-delete(); }
+    }
+
+    if root.about-open: AboutDialog {
+        width: root.width;
+        height: root.height;
+        line: root.about-line;
+        rows: root.check-rows;
+        checking: root.checking;
+        checked: root.checked;
+        check => { root.check-install(); }
+        open-site => { root.open-site(); }
+        closed => { root.about-open = false; }
+    }
+
+    TipLayer {
+        width: root.width;
+        height: root.height;
+    }
+}

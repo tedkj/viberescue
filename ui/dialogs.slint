@@ -1,0 +1,231 @@
+// VibeRescue's dialogs: the resume offer at start, Stop, Save report, and closing while a
+// rescue runs. They draw; Rust decides.
+
+import { Theme, Type, Icons, Icon, Button, ButtonKind, Dialog, Field } from "@vibeware";
+import { AppIcons } from "app-icons.slint";
+
+export component ResumeDialog {
+    in property <string> text;
+    in property <string> note;
+    callback resume();
+    callback later();
+    callback forget();
+    Dialog {
+        width: root.width;
+        height: root.height;
+        title: "Resume the rescue?";
+        dialog-width: 480px;
+        cancelled => { root.later(); }
+        accepted => { root.resume(); }
+        Text {
+            text: root.text;
+            wrap: word-wrap;
+            font-size: Type.body;
+            color: Theme.ink;
+        }
+        if root.note != "": Text {
+            text: root.note;
+            wrap: word-wrap;
+            font-size: Type.small;
+            color: Theme.ink-3;
+            min-height: self.preferred-height;
+        }
+        HorizontalLayout {
+            spacing: 8px;
+            Button { text: "Forget it"; kind: ButtonKind.ghost; tooltip: "Never offer this rescue again (what it copied stays where it is)"; clicked => { root.forget(); } }
+            Rectangle { horizontal-stretch: 1; }
+            Button { text: "Not now"; kind: ButtonKind.secondary; clicked => { root.later(); } }
+            Button { text: "Resume"; kind: ButtonKind.primary; clicked => { root.resume(); } }
+        }
+    }
+}
+
+export component StopDialog {
+    callback confirmed();
+    callback cancelled();
+    Dialog {
+        width: root.width;
+        height: root.height;
+        title: "Stop the rescue?";
+        dialog-width: 440px;
+        enter-accepts: false;
+        cancelled => { root.cancelled(); }
+        Text {
+            text: "What is copied and verified stays. Files copied only in part are deleted (their parts carry this rescue's name), and the report says what was not copied.";
+            wrap: word-wrap;
+            font-size: Type.small;
+            color: Theme.ink-2;
+        }
+        HorizontalLayout {
+            alignment: end;
+            spacing: 8px;
+            Button { text: "Keep going"; kind: ButtonKind.secondary; clicked => { root.cancelled(); } }
+            Button { text: "Stop rescue"; icon: Icons.stop; kind: ButtonKind.danger; clicked => { root.confirmed(); } }
+        }
+    }
+}
+
+export component SaveReportDialog {
+    in-out property <string> customer;
+    in-out property <string> tech;
+    in property <bool> partial;
+    in property <bool> busy;
+    callback customer-edited(string);
+    callback tech-edited(string);
+    callback confirmed();
+    callback cancelled();
+    Dialog {
+        width: root.width;
+        height: root.height;
+        title: "Save report";
+        dialog-width: 480px;
+        cancelled => { root.cancelled(); }
+        accepted => {
+            if (!root.busy) {
+                root.confirmed();
+            }
+        }
+        if root.partial: Text {
+            text: "The rescue is still running: the report says what is known now (partial).";
+            wrap: word-wrap;
+            font-size: Type.small;
+            color: Theme.warn-text;
+            min-height: self.preferred-height;
+        }
+        VerticalLayout {
+            spacing: 6px;
+            alignment: start;
+            Text { text: "Customer (optional, never saved)"; font-size: Type.small; color: Theme.ink-3; }
+            Field {
+                a11y-name: "Customer";
+                placeholder: "Name";
+                text <=> root.customer;
+                edited(t) => { root.customer-edited(t); }
+            }
+            Text { text: "Technician line"; font-size: Type.small; color: Theme.ink-3; }
+            Field {
+                a11y-name: "Technician line";
+                placeholder: "Your name · phone";
+                text <=> root.tech;
+                edited(t) => { root.tech-edited(t); }
+            }
+        }
+        Text {
+            text: "One HTML page, opened in the browser for printing. It lists every file that was not copied, with the reason.";
+            wrap: word-wrap;
+            font-size: Type.small;
+            color: Theme.ink-3;
+        }
+        HorizontalLayout {
+            alignment: end;
+            spacing: 8px;
+            Button { text: "Cancel"; kind: ButtonKind.secondary; clicked => { root.cancelled(); } }
+            Button { text: root.busy ? "Saving…" : "Save…"; icon: AppIcons.report; kind: ButtonKind.primary; enabled: !root.busy; clicked => { root.confirmed(); } }
+        }
+    }
+}
+
+export component CloseDialog {
+    in property <string> text;
+    callback confirmed();
+    callback cancelled();
+    Dialog {
+        width: root.width;
+        height: root.height;
+        title: "A rescue is running";
+        dialog-width: 460px;
+        enter-accepts: false;
+        cancelled => { root.cancelled(); }
+        Text {
+            text: root.text;
+            wrap: word-wrap;
+            font-size: Type.small;
+            color: Theme.ink-2;
+        }
+        HorizontalLayout {
+            alignment: end;
+            spacing: 8px;
+            Button { text: "Keep running"; kind: ButtonKind.secondary; clicked => { root.cancelled(); } }
+            Button { text: "Close anyway"; kind: ButtonKind.danger; clicked => { root.confirmed(); } }
+        }
+    }
+}
+
+/// A rescue ended: keep or delete the customer's job file (Ted, 2026-10-29). Every word comes
+/// from Rust; Keep is the default (Enter and Escape keep it).
+export component EndDialog {
+    in property <string> title;
+    in property <string> text;
+    // What stays besides the job file (its end not written, its file list and log).
+    in property <string> note;
+    in property <string> choice;
+    in property <string> keep-text;
+    in property <string> delete-text;
+    callback keep();
+    callback delete-file();
+    Dialog {
+        width: root.width;
+        height: root.height;
+        title: root.title;
+        dialog-width: 500px;
+        cancelled => { root.keep(); }
+        accepted => { root.keep(); }
+        Text {
+            text: root.text;
+            wrap: word-wrap;
+            font-size: Type.body;
+            color: Theme.ink;
+            min-height: self.preferred-height;
+        }
+        if root.note != "": Text {
+            text: root.note;
+            wrap: word-wrap;
+            font-size: Type.small;
+            color: Theme.warn-text;
+            min-height: self.preferred-height;
+        }
+        Text {
+            text: root.choice;
+            wrap: word-wrap;
+            font-size: Type.small;
+            color: Theme.ink-3;
+            min-height: self.preferred-height;
+        }
+        HorizontalLayout {
+            spacing: 8px;
+            Button { text: root.delete-text; icon: Icons.trash; kind: ButtonKind.danger; clicked => { root.delete-file(); } }
+            Rectangle { horizontal-stretch: 1; }
+            Button { text: root.keep-text; kind: ButtonKind.primary; clicked => { root.keep(); } }
+        }
+    }
+}
+
+/// Start or Resume, when the two disks cannot be told apart (RESCUE-8, R-RESCUE-7): said
+/// plainly, and asked.
+export component UnprovenDialog {
+    in property <string> text;
+    in property <string> cancel-text: "Pick another";
+    in property <string> confirm-text: "Start anyway";
+    callback confirmed();
+    callback cancelled();
+    Dialog {
+        width: root.width;
+        height: root.height;
+        title: "Cannot prove these are different disks";
+        dialog-width: 480px;
+        enter-accepts: false;
+        cancelled => { root.cancelled(); }
+        Text {
+            text: root.text;
+            wrap: word-wrap;
+            font-size: Type.small;
+            color: Theme.ink-2;
+        }
+        HorizontalLayout {
+            alignment: end;
+            spacing: 8px;
+            Button { text: root.cancel-text; kind: ButtonKind.secondary; clicked => { root.cancelled(); } }
+            Button { text: root.confirm-text; kind: ButtonKind.danger; clicked => { root.confirmed(); } }
+        }
+    }
+}

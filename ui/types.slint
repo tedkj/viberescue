@@ -1,0 +1,19 @@
+// The rows and records Rust hands the window. Every string is formatted in Rust; the .slint
+// files only lay them out.
+// State codes (the family's): 0 checking, 1 ok, 2 quiet, 3 warning, 4 broken, 5 unknown.
+
+// One tier of the copy.
+export struct TierRow {
+    name: string,        // "Documents, pictures, desktop"
+    line: string,        // "3 120 of 3 400 files · 2 deferred"
+    progress: float,     // 0..1, files answered of files walked
+    state: int,
+    current: bool,       // the tier being walked or read now
+}
+
+// One count under the tiers ("Copied and verified", "3 120").
+export struct Count {
+    label: string,
+    value: string,
+    state: int,
+}
