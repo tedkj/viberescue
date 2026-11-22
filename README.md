@@ -25,8 +25,9 @@ values (VibeCheckup does that).
 ## What it touches on your PC
 
 - **Admin rights:** only to read another user's profile (the usual case for a disk taken out of
-  another PC): one Windows prompt, and a short helper that does just the reading. The app itself
-  never runs as admin.
+  another PC): one Windows prompt, and a short helper that only opens the files and folders. The
+  app does all the reading itself, the helper never reads a file's contents and never writes, and
+  the app itself never runs as admin.
 - **Keeps:** settings in `%APPDATA%\com.tedkj.viberescue` and each rescue's progress in
   `%LOCALAPPDATA%\com.tedkj.viberescue`. Run from a USB stick (or with a file named `portable`
   next to the exe) it keeps them in `VibeRescue-data` beside the exe instead, so it fits a field
