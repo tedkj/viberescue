@@ -5,6 +5,9 @@
 
 pub mod check;
 pub mod cli;
+pub mod cli_core;
+pub mod cli_guard;
+pub mod companion;
 pub mod controller;
 pub mod dest;
 #[cfg(feature = "dev-hooks")]

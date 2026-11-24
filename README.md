@@ -37,7 +37,109 @@ values (VibeCheckup does that).
 ## What it connects to
 
 Nothing, except getvibeware.com when you press About's "Check this install" (and the network
-share, if you pick one as the destination). No accounts, no tracking.
+share, if you pick one as the destination). No accounts, no tracking. The command line connects
+to nothing (unless you put its `--out` file on a mapped network drive).
+
+## From a script or an AI agent
+
+`VibeRescue-cli.exe`, installed beside `VibeRescue.exe` (by default in
+`%LOCALAPPDATA%\Programs\VibeRescue`), is VibeRescue for scripts and AI agents: a console program
+that answers with one JSON document on stdout (exit code 0 done, 1 not done, 2 wrong command
+line), so `$x = & VibeRescue-cli.exe sources` in PowerShell waits for it and captures the answer.
+`VibeRescue-cli.exe help` describes every command, option, field and error code, so an agent that
+has never seen VibeRescue can use it from that alone. Every answer says whether the command line
+ran `elevated` (it never elevates itself). `--out <file.json>` also writes the document to a file,
+on every outcome but a wrong command line; it is refused before any work when its name does not
+end in `.json`, when its folder does not exist, when it would land in VibeRescue's own data folders
+(or, elevated, in Windows, Program Files or a Startup folder), or when a file is already there
+(unless `--overwrite`). A refusal carries a word in `error.state` (`exists`, `own_folder`,
+`network_drive`, `link_on_path`, ...), never advice.
+
+| Command | What it does |
+|---|---|
+| `help` | Every command, option, default, example and result field |
+| `version` | The app, its version, the contract version (2) and `elevated` |
+| `sources [--private] [--limit N]` | The local disks VibeRescue can rescue from and the user profiles on them, as the window's first screen lists them |
+| `check <source> --to <folder> [--max 110s] [--private]` | A planned rescue judged without changing or creating anything: can this account read the source, how much is there (counted as the rescue's own walk counts it), does it fit, may the destination take it (`verdict`, and `why_not` codes such as `system_volume`, `cloud_folder`, `same_disk`, `inside_source`) |
+| `jobs [--private] [--limit N]` | The rescue jobs the window has saved and their state: unfinished (resumable in the window), stopped, finished |
+
+The command line only reads for now: **the rescue itself (start, pause, resume, stop, forget) is
+done in VibeRescue's window**. It never asks for administrator rights: another user's profile
+answers `needs_admin` (exit 0), and the window asks for the rights at Start. It contacts no other
+machine: a source or destination on a network drive or share is refused before anything opens it
+(`--out` may still name a mapped network drive). The source may be a failing disk, so `check`
+reads it patiently, but it does walk the whole source, as the rescue's first walk does: one
+listing of every folder in it. On a weak disk that is real wear and time (a whole volume's
+folders, or the hundreds of thousands of a busy profile), so check a source once, not in a loop,
+and bound it with `--max`. One check per disk at a time (a second one is `busy`), listings only (no
+file is opened, cloud placeholders are never opened or listed), each with the window's own time
+limit, and the whole check stops at `--max` with what it found (`partial`, exit 1); a read Windows
+itself hangs on cannot be ended, so the answer is printed but the process may not exit until
+Windows lets go. Links are never followed, with one exception: a profile's own Desktop,
+Documents, Downloads, Pictures, Music, Videos, Favorites, Contacts, Links, Saved Games, Searches or
+3D Objects that is a link to another folder of the same physical disk, unless that folder is a
+volume's root, the source itself, inside it or holding it (those are counted in
+`profile_links_not_followed`). The source's and the destination's paths are walked from the
+drive's root and opened only by the names found there (a name two folders answer to without case
+is refused, `ambiguous_name`). To hold its lock a check makes VibeRescue's own data folder when the
+window never ran on that PC, and only that folder. Profile names are given
+(they are how a source is chosen); the name of a file inside a source never is, only counts and
+sizes. Disk and volume serial numbers only with `--private` (`withheld` says what was left out).
+The window's saved jobs are read read-only: a job's lock is never opened (`in_use` says
+`unknown` while its lock file is there), and a damaged job file is reported, never repaired.
+
+A real run (paths shortened):
+
+```text
+> VibeRescue-cli.exe check C:\...\disk\src --to C:\...\disk\dest
+{
+  "app": "viberescue",
+  "version": "0.1.0-preview",
+  "contract": 2,
+  "elevated": false,
+  "command": "check",
+  "ok": true,
+  "result": {
+    "summary": "C:\\...\\disk\\src is a folder this account can read. It holds 6 files, 4.5 KB; 3.8 KB of it is copied (files on this disk). C:\\...\\disk\\dest has 221 GB free: it fits. The destination is refused (2 reasons: see why_not).",
+    "start_by": null,
+    "verdict": "refused",
+    "why_not": [
+      "system_volume",
+      "same_disk"
+    ],
+    "warnings": [],
+    "source": {
+      "path": "C:\\...\\disk\\src",
+      "kind": "folder",
+      "readable": true,
+      "needs_admin": false,
+      ...
+    },
+    "size": {
+      "state": "counted",
+      "complete": true,
+      "files": 6,
+      "bytes": 4450,
+      "copy_bytes": 3750,
+      "online_only": 1,
+      "links": 1,
+      ...
+    },
+    "destination": {
+      "path": "C:\\...\\disk\\dest",
+      "free_bytes": 220595093504,
+      "fits": true,
+      ...
+    },
+    "elapsed_ms": 137,
+    "max_ms": 110000,
+    "withheld": [
+      "source.disk_serial",
+      "destination.disk_serial"
+    ]
+  }
+}
+```
 
 ## Download
 
@@ -59,7 +161,8 @@ You need a current stable Rust toolchain on Windows (the MSVC target).
 cargo build --release --locked
 ```
 
-The app is then at `target\release\viberescue.exe`. `vendor/` holds Slint's `i-slint-core` with
+The app is then at `target\release\viberescue.exe`, its command line at
+`target\release\viberescue-cli.exe`. `vendor/` holds Slint's `i-slint-core` with
 one small repaint fix; `vendor/README.md` says what changed and why.
 
 ### Building the installer

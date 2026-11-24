@@ -17,6 +17,13 @@ doctest = false
 name = "viberescue"
 path = "src/main.rs"
 
+# VibeRescue-cli.exe, the command line for scripts and AI agents: a console program beside the
+# window's exe, that only reads in this round (src/companion.rs). tests/pe.rs checks it is the one
+# other bin.
+[[bin]]
+name = "viberescue-cli"
+path = "src/bin/viberescue-cli.rs"
+
 [features]
 # Startup hooks for measurements and live checks (VIBERESCUE_DEV_*). Never in a shipped build.
 dev-hooks = []
@@ -71,6 +78,16 @@ windows-sys = { version = "0.61", features = [
     "Win32_UI_Input_KeyboardAndMouse",
     "Win32_UI_Shell",
     "Win32_UI_WindowsAndMessaging",
+    # The command line's shared files (src/cli_core.rs, src/cli_guard.rs): this logon session's
+    # connections, read from Windows' local table (NetUseEnum, no packet), and files made and
+    # moved inside a folder held open, by the folder's handle (NtCreateFile with a root
+    # directory).
+    "Win32_NetworkManagement_NetManagement",
+    "Wdk_Foundation",
+    "Wdk_Storage_FileSystem",
+    # The command line's step walk compares names as Windows does (CompareStringOrdinal,
+    # case-blind with the system's own table: src/companion.rs `same_name`).
+    "Win32_Globalization",
 ] }
 
 [build-dependencies]

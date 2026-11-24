@@ -2182,7 +2182,7 @@ pub(crate) fn watched<T: Send + 'static>(waiting: &Arc<AtomicUsize>, limit: Dura
 
 /// The source is not the disk VibeRescue runs from: its disks and the exe's are disjoint. The
 /// exe's disks unknown (and not a share) cannot prove it (RESCUE-12).
-fn not_the_exe_disk(world: &dyn World, local: &Local) -> Result<(), String> {
+pub(crate) fn not_the_exe_disk(world: &dyn World, local: &Local) -> Result<(), String> {
     if dev_any_disk() {
         return Ok(());
     }
