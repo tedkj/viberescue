@@ -163,7 +163,7 @@ const JOBS: Cmd = Cmd {
         core::private("Also give the disks' and volumes' serial numbers kept with each job (withheld names them)."),
     ],
     examples: &["jobs", "jobs --private --limit 5"],
-    result: "summary (counts only), jobs [ { id, usable (false: the job's file could not be read as one: damage says why, detail Windows' or the parser's words; nothing else is given for it and nothing is repaired), status (of status_values), kind (of kind_values), label (what the window calls the source: a profile's or volume's name, or a folder's), created, ended, this_pc (the job was started on this PC), helper (started with administrator rights: resuming it needs them again; this command line will never resume such a job), settings (program settings, saved passwords included, are part of the copy), source { volume_label, disk_model, disk_serial and volume_serial (with --private) }, destination { display (the job's folder on the destination, as the job file has it: outside text, every control or invisible character written visibly as \\u{...}, cut at 1024 characters), display_escaped, display_cut, unproven (started although the disks could not be told apart), disk_model, disk_serial and volume_serial (with --private) }, records (true: the job's list of every file it walked and its log, the customer's file names, are in VibeRescue's data folder; they go when the job ends, or with the window's Stop or Forget), damaged_records, progress { files_walked, files_done } (an unfinished job's, from its records) or null, progress_state (of progress_state_values), in_use (of in_use_values: no, no window or copy has the job open; unknown, its lock file is there, held by a window or left by a power cut: the lock is never opened to tell), resumable (VibeRescue's window would offer to resume it and nothing may have it open now), not_resumable (of not_resumable_values, or null: ended; other_pc; records, its records are missing or damaged; may_be_open, its lock file is there), resume_by (of resume_by_values, or null: window, or window_admin with one administrator prompt) } ], jobs_total, more, withheld. Times are local RFC 3339 with the offset.",
+    result: "summary (counts only), jobs [ { id, usable (false: the job's file could not be read as one: damage says why, detail Windows' words or a fixed phrase for why it is no job file, never its text; nothing else is given for it and nothing is repaired), status (of status_values), kind (of kind_values), label (what the window calls the source: a profile's or volume's name, or a folder's), created, ended, this_pc (the job was started on this PC), helper (started with administrator rights: resuming it needs them again; this command line will never resume such a job), settings (program settings, saved passwords included, are part of the copy), source { volume_label, disk_model, disk_serial and volume_serial (with --private) }, destination { display (the job's folder on the destination, as the job file has it: outside text, every control or invisible character written visibly as \\u{...}, cut at 1024 characters), display_escaped, display_cut, unproven (started although the disks could not be told apart), disk_model, disk_serial and volume_serial (with --private) }, records (true: the job's list of every file it walked and its log, the customer's file names, are in VibeRescue's data folder; they go when the job ends, or with the window's Stop or Forget), damaged_records, progress { files_walked, files_done } (an unfinished job's, from its records) or null, progress_state (of progress_state_values), in_use (of in_use_values: no, no window or copy has the job open; unknown, its lock file is there, held by a window or left by a power cut: the lock is never opened to tell), resumable (VibeRescue's window would offer to resume it and nothing may have it open now), not_resumable (of not_resumable_values, or null: ended; other_pc; records, its records are missing or damaged; may_be_open, its lock file is there), resume_by (of resume_by_values, or null: window, or window_admin with one administrator prompt) } ], jobs_total, more, withheld. Times are local RFC 3339 with the offset.",
     values: &[("status", STATUS_VALUES), ("kind", KIND_VALUES), ("progress_state", PROGRESS_STATE_VALUES), ("damage", DAMAGE_VALUES), ("in_use", IN_USE_VALUES), ("not_resumable", NOT_RESUMABLE_VALUES), ("resume_by", RESUME_BY_VALUES)],
     ..Cmd::EMPTY
 };
@@ -564,12 +564,14 @@ pub fn itself(path: &[u16]) -> Result<Option<win::Ident>, u32> {
 /// An open of the engine's that follows a link at the last step (`identity::local_place`, through
 /// `win::open_meta`), made safe: the thing itself is looked at first (`itself`: a link is refused,
 /// `THROUGH_LINK`), and what the following open reached must be that same thing (its volume serial
-/// and file id), or it is refused the same way.
+/// and file id), or it is refused the same way. A look this account is refused (access denied)
+/// tells nothing of what is there, a link included: it is refused (`NOT_LOOKABLE`, needs_admin)
+/// and the following open is never made (A-Rescue-1).
 fn unfollowed<T>(path: &[u16], open: impl FnOnce() -> Result<T, String>, ident: impl Fn(&T) -> win::Ident) -> Result<T, String> {
     use windows_sys::Win32::Foundation::{ERROR_ACCESS_DENIED, ERROR_STOPPED_ON_SYMLINK};
     let before = match itself(path) {
         Ok(id) => id,
-        Err(ERROR_ACCESS_DENIED) => None,
+        Err(ERROR_ACCESS_DENIED) => return Err(NOT_LOOKABLE.into()),
         Err(ERROR_STOPPED_ON_SYMLINK) => return Err(THROUGH_LINK.into()),
         Err(e) => return Err(crate::host::error_text(e)),
     };
@@ -613,7 +615,9 @@ impl World for Patient {
         if helper.is_some() {
             return Err(windows_sys::Win32::Foundation::ERROR_ACCESS_DENIED);
         }
-        let real = self.op(|| unfollowed(root, || crate::source::Real::new(root.to_vec(), None).map_err(crate::host::error_text), |r| r.ident)).map_err(|_| windows_sys::Win32::Foundation::ERROR_STOPPED_ON_SYMLINK)?;
+        let real = self
+            .op(|| unfollowed(root, || crate::source::Real::new(root.to_vec(), None).map_err(crate::host::error_text), |r| r.ident))
+            .map_err(|e| if e == NOT_LOOKABLE { windows_sys::Win32::Foundation::ERROR_ACCESS_DENIED } else { windows_sys::Win32::Foundation::ERROR_STOPPED_ON_SYMLINK })?;
         Ok(Arc::new(Paced::new(Arc::new(real), self.g.clone(), self.deadline)))
     }
 
@@ -1221,7 +1225,7 @@ fn put(shared: &Mutex<Gathered>, f: impl FnOnce(&mut Gathered)) {
 /// The lock files of one live check per disk: in VibeRescue's data folder, held with no sharing
 /// and deleted when closed (a killed check lets go by itself). Another holder: `busy`.
 pub struct DiskLock {
-    _files: Vec<win::Handle>,
+    _files: Vec<guard::Lock>,
 }
 
 /// The lock names for the disks a volume lies on (`cli-check-disk<N>.lock`), or for the volume
@@ -1238,108 +1242,30 @@ pub fn lock_names(disks: Option<&[u32]>, guid: &[u16]) -> Vec<String> {
     }
 }
 
-/// Takes every lock of `names` in VibeRescue's own data folder `dir`, or none. The folder is
-/// made when it is not there yet (on a PC where the window never ran), and only it: the part of
-/// its path that is there is walked step by step (a link anywhere is refused) and held open
-/// (no one may rename it meanwhile), each missing folder is made inside the one held before it,
-/// by that handle (`NtCreateFile` with a root directory, never followed), and each lock file is
-/// made inside the last, by its handle, with no sharing and deleted when closed (a killed check
-/// lets go by itself; another holder is `busy`).
+/// Takes every lock of `names` in VibeRescue's own data folder `dir`, or none, through the guard's
+/// own-folder rule (`own_folder`, C-Rescue-1): the folder walked from the drive down, each step
+/// opened relative to the one above it and never followed (above the data folder a junction onto
+/// a local disk is judged by its target, a symbolic link refused; from the data folder down no
+/// link at all), the data folder itself made by its parent's handle when it is not there yet (on
+/// a PC where the window never ran: only it, never a missing folder above it), and held; each lock
+/// file is taken inside it by its handle (`OwnFolder::lock`: opened as itself, a link, folder or
+/// hard link refused, then held with no sharing and deleted when closed: a killed check lets go by
+/// itself; another holder is `busy`).
 // A failure is made at most once a run, so its size (some 180 bytes) costs nothing.
 #[allow(clippy::result_large_err)]
 pub fn take_locks(dir: &Path, names: &[String]) -> Result<DiskLock, Failure> {
-    use windows_sys::Win32::Storage::FileSystem::{CreateFileW, DELETE, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_LIST_DIRECTORY, FILE_READ_ATTRIBUTES, FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_TRAVERSE, OPEN_EXISTING, SYNCHRONIZE};
-    const FILE_OPEN_IF: u32 = 3;
-    const FILE_DIRECTORY_FILE: u32 = 0x1;
-    const FILE_NON_DIRECTORY_FILE: u32 = 0x40;
-    const FILE_SYNCHRONOUS_IO_NONALERT: u32 = 0x20;
-    const FILE_DELETE_ON_CLOSE: u32 = 0x1000;
-    const FILE_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
-    const SHARING_VIOLATION: i32 = 0xC000_0043_u32 as i32;
     let failed = |detail: &str| Failure::new("io", "The command line could not keep its lock in VibeRescue's data folder, so the source was not read.").with_state("lock_failed").with_detail(detail.to_string());
-    let folder = guard::check_path(dir, Path::new(""), &Strict).map_err(|r| failed(r.word()))?;
-    let u = units(&folder);
-    if u.len() < 7 {
-        return Err(failed("not a drive path"));
-    }
-    let parts: Vec<&[u16]> = u[7..].split(|&c| c == win::BACKSLASH).filter(|p| !p.is_empty()).collect();
-    let list = |p: &[u16]| list_folder(p, Duration::from_secs(30), &Guard::default());
-    let mut have = parts.len();
-    let walked = loop {
-        let mut prefix = u[..7].to_vec();
-        for p in &parts[..have] {
-            prefix = win::join(&prefix, p);
-        }
-        match steps(&prefix, &list) {
-            Ok(w) => break w,
-            Err(StepFail::Missing) if have > 0 => have -= 1,
-            Err(StepFail::Link) => return Err(failed("a link on the way")),
-            Err(e) => return Err(failed(&format!("{e:?}"))),
-        }
-    };
-    let folder_access = FILE_LIST_DIRECTORY | FILE_TRAVERSE | FILE_READ_ATTRIBUTES | SYNCHRONIZE;
-    let p = win::z(&walked.path);
-    // SAFETY: a NUL-terminated path; the folder itself, never followed, shared for reading and
-    // writing only (it cannot be renamed while held); the handle is owned below.
-    let mut held = win::Handle::valid(unsafe { CreateFileW(p.as_ptr(), folder_access, FILE_SHARE_READ | FILE_SHARE_WRITE, std::ptr::null(), OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, std::ptr::null_mut()) }).ok_or_else(|| failed(&crate::host::error_text(win::last_error())))?;
-    if handle_is_link(&held) != Some(false) {
-        return Err(failed("a link on the way"));
-    }
-    for part in &parts[have..] {
-        held = nt_create(&held, part, folder_access, FILE_SHARE_READ | FILE_SHARE_WRITE, FILE_OPEN_IF, FILE_DIRECTORY_FILE | FILE_SYNCHRONOUS_IO_NONALERT | FILE_OPEN_REPARSE_POINT).map_err(|e| failed(&crate::host::error_text(e)))?;
-        if handle_is_link(&held) != Some(false) {
-            return Err(failed("a link on the way"));
-        }
-    }
+    let folder = guard::own_folder(dir, &[], true).map_err(|r| failed(r.word()))?;
     let mut files = Vec::new();
     for n in names {
-        let name = win::w(n);
-        match nt_create_status(&held, &name, DELETE | SYNCHRONIZE | FILE_READ_ATTRIBUTES | windows_sys::Win32::Foundation::GENERIC_WRITE, 0, FILE_OPEN_IF, FILE_NON_DIRECTORY_FILE | FILE_SYNCHRONOUS_IO_NONALERT | FILE_DELETE_ON_CLOSE | FILE_OPEN_REPARSE_POINT) {
-            Ok(h) => files.push(h),
-            Err(SHARING_VIOLATION) => return Err(Failure::new("busy", "Another VibeRescue command line is checking this disk right now, so it was not read twice.").with_state("checking")),
-            // SAFETY: a plain conversion of a status code.
-            Err(status) => return Err(failed(&crate::host::error_text(unsafe { windows_sys::Win32::Foundation::RtlNtStatusToDosError(status) }))),
+        match folder.lock(n) {
+            Ok(l) => files.push(l),
+            Err(guard::AtError::Busy) => return Err(Failure::new("busy", "Another VibeRescue command line is checking this disk right now, so it was not read twice.").with_state("checking")),
+            Err(guard::AtError::Io(e)) => return Err(failed(&core::os_words(&e))),
+            Err(e) => return Err(failed(e.word())),
         }
     }
     Ok(DiskLock { _files: files })
-}
-
-/// Whether an open handle is a link (a name surrogate); None when that cannot be read.
-fn handle_is_link(h: &win::Handle) -> Option<bool> {
-    use windows_sys::Win32::Storage::FileSystem::{FILE_ATTRIBUTE_TAG_INFO, GetFileInformationByHandleEx};
-    let mut t: FILE_ATTRIBUTE_TAG_INFO = unsafe { std::mem::zeroed() };
-    // SAFETY: the open handle and a buffer of the size given (9: FileAttributeTagInfo).
-    let ok = unsafe { GetFileInformationByHandleEx(h.0, 9, (&mut t as *mut FILE_ATTRIBUTE_TAG_INFO).cast(), std::mem::size_of::<FILE_ATTRIBUTE_TAG_INFO>() as u32) } != 0;
-    ok.then_some(t.FileAttributes & 0x400 != 0 && t.ReparseTag & 0x2000_0000 != 0)
-}
-
-/// `name` opened or made inside the folder held by `root`, by that handle (`NtCreateFile` with a
-/// root directory): Windows' error code when it fails.
-fn nt_create(root: &win::Handle, name: &[u16], access: u32, share: u32, disposition: u32, options: u32) -> Result<win::Handle, u32> {
-    // SAFETY: a plain conversion of a status code.
-    nt_create_status(root, name, access, share, disposition, options).map_err(|s| unsafe { windows_sys::Win32::Foundation::RtlNtStatusToDosError(s) })
-}
-
-/// `nt_create` with the NTSTATUS of a failure.
-fn nt_create_status(root: &win::Handle, name: &[u16], access: u32, share: u32, disposition: u32, options: u32) -> Result<win::Handle, i32> {
-    use windows_sys::Wdk::Foundation::OBJECT_ATTRIBUTES;
-    use windows_sys::Wdk::Storage::FileSystem::NtCreateFile;
-    use windows_sys::Win32::Foundation::{OBJ_CASE_INSENSITIVE, UNICODE_STRING};
-    use windows_sys::Win32::System::IO::IO_STATUS_BLOCK;
-    if name.is_empty() || name.len() > 255 || name.contains(&win::BACKSLASH) {
-        return Err(0xC000_0033_u32 as i32); // STATUS_OBJECT_NAME_INVALID
-    }
-    let bytes = (name.len() * 2) as u16;
-    let us = UNICODE_STRING { Length: bytes, MaximumLength: bytes, Buffer: name.as_ptr() as *mut u16 };
-    let oa = OBJECT_ATTRIBUTES { Length: std::mem::size_of::<OBJECT_ATTRIBUTES>() as u32, RootDirectory: root.0, ObjectName: &us, Attributes: OBJ_CASE_INSENSITIVE, SecurityDescriptor: std::ptr::null(), SecurityQualityOfService: std::ptr::null() };
-    let mut io: IO_STATUS_BLOCK = unsafe { std::mem::zeroed() };
-    let mut h: windows_sys::Win32::Foundation::HANDLE = std::ptr::null_mut();
-    // SAFETY: the name and attributes live across the call; the handle is owned below.
-    let status = unsafe { NtCreateFile(&mut h, access, &oa, &mut io, std::ptr::null(), 0x80, share, disposition, options, std::ptr::null(), 0) };
-    if status < 0 {
-        return Err(status);
-    }
-    win::Handle::valid(h).ok_or(0xC000_0001_u32 as i32)
 }
 
 /// A checked path's UTF-16 units, exactly (`\\?\X:\...`): what the engine is handed.
@@ -1390,6 +1316,8 @@ fn source_refusal(text: &str) -> (&'static str, &'static str) {
         ("exe_disk_unknown", "Windows does not say which disk VibeRescue runs from, so the source cannot be told apart from it and nothing more was read.")
     } else if text.contains(THROUGH_LINK) {
         ("link_on_path", "The source path goes through a link (a junction or symbolic link), which is never followed, so nothing more was read.")
+    } else if text.contains(NOT_LOOKABLE) {
+        ("needs_admin", "The source is something this account may not even look at, so it was not opened and nothing more was read.")
     } else if text.starts_with("A network folder") {
         ("network_drive", "The source path is on a network drive, which VibeRescue's command line never reads, so nothing was read.")
     } else {
@@ -1432,6 +1360,10 @@ fn gather(disk: &Disk, folders: &Folders, protected: &Protected, src: &Checked, 
 /// thing itself (opened without following) is a link, or the open that follows reached another
 /// file than the thing itself (RESCUE-N-1).
 pub const THROUGH_LINK: &str = "it leads through a link";
+
+/// What a `Patient` world's open answers when this account may not even look at the thing itself
+/// (its attributes refused): never opened, since only that look tells a link (A-Rescue-1).
+pub const NOT_LOOKABLE: &str = "this account may not look at it";
 
 /// The source as the destination is judged against it: its place (the window's facts, or, when a
 /// folder on its way may not be listed, its volume and the disks the lock was taken for) and its
@@ -1499,14 +1431,18 @@ fn gather_on(disk: &Disk, folders: &Folders, protected: &Protected, src: &Checke
     //    found (its listed names), never the caller's text.
     let world = (disk.world)(g.clone(), deadline);
     let volume_side = identity::Local { guid: source_vol.guid.clone(), final_path: source_vol.guid.clone(), ident: win::Ident::default(), disks: disks.clone(), fs: String::new() };
+    // Past a folder this account may not list there are no facts: the window's test of the disk
+    // VibeRescue runs from is made on the disks the lock was taken for (RESCUE-N-2).
+    let no_facts = || -> Option<Failure> {
+        crate::controller::not_the_exe_disk(&*world, &volume_side).err().map(|text| {
+            let (code, sentence) = source_refusal(&text);
+            Failure::refused(sentence, code).with_path(&src.shown()).with_detail(crate::text::clean_max(&text, 300))
+        })
+    };
     let facts = match &walked {
         None => {
-            // Past a folder this account may not list there are no facts: the window's test of
-            // the disk VibeRescue runs from is made on the disks the lock was taken for
-            // (RESCUE-N-2).
-            if let Err(text) = crate::controller::not_the_exe_disk(&*world, &volume_side) {
-                let (code, sentence) = source_refusal(&text);
-                return stop(Failure::refused(sentence, code).with_path(&src.shown()).with_detail(crate::text::clean_max(&text, 300)));
+            if let Some(f) = no_facts() {
+                return stop(f);
             }
             None
         }
@@ -1538,6 +1474,18 @@ fn gather_on(disk: &Disk, folders: &Folders, protected: &Protected, src: &Checke
                     x.facts = Some(f.clone());
                 });
                 Some(f)
+            }
+            // The source itself refused even a look (A-Rescue-1): never opened, and judged as a
+            // source past a folder that cannot be listed (needs_admin, no facts).
+            Err(text) if text.contains(NOT_LOOKABLE) => {
+                put(shared, |x| {
+                    x.denied_on_path = true;
+                    x.refuse("needs_admin");
+                });
+                if let Some(f) = no_facts() {
+                    return stop(f);
+                }
+                None
             }
             Err(text) => {
                 let (code, sentence) = source_refusal(&text);
@@ -1632,6 +1580,7 @@ fn judge_dest(disk: &Disk, protected: &Protected, dst: &Checked, vol: &Vol, side
     let place = match world.place(&path) {
         Ok(Place::Local(l)) => l,
         Err(text) if text.contains(THROUGH_LINK) => return refuse_done("dest_link"),
+        Err(text) if text.contains(NOT_LOOKABLE) => return refuse_done("dest_denied"),
         Ok(Place::Remote { .. }) | Err(_) => return refuse_done("dest_not_answering"),
     };
     // The folder the engine reached is the one the walk listed (by its file id).
@@ -1687,14 +1636,41 @@ pub const FOLLOWED: [&str; 12] = ["Desktop", "Documents", "Downloads", "Pictures
 
 /// Whether the command line follows a profile folder's link the rescue's walk would follow: only
 /// one of `FOLLOWED` by name, and never to a target that is a volume's root, the source itself, a
-/// folder inside it or one that holds it (counted twice, or the whole volume again). `own` is the
+/// folder inside it or one that holds it (counted twice, or the whole volume again), nor to the
+/// volume's `Users` folder itself (it holds every profile) or anything inside a `Users\<name>`
+/// that is not the profile the source itself is in (another person's profile). `own` is the
 /// link's own target as a local GUID path (`source::local_target`), `root` the source's.
 pub fn may_follow(name: &[u16], own: Option<&[u16]>, root: &[u16]) -> bool {
     let named = FOLLOWED.iter().any(|f| name.len() == f.len() && name.iter().zip(f.bytes()).all(|(&c, b)| c < 128 && (c as u8).eq_ignore_ascii_case(&b)));
     let Some(own) = own else { return false };
     let trim = |v: &[u16]| v.strip_suffix(&[win::BACKSLASH]).unwrap_or(v).to_vec();
     let volume_root = identity::guid_prefix(own).is_some_and(|g| trim(&g) == trim(own));
-    named && !volume_root && !identity::inside(own, root) && !identity::inside(root, own)
+    let foreign = match profile_part(own) {
+        None => false,
+        Some((_, false)) => true,
+        Some((t, true)) => !profile_part(root).is_some_and(|(s, named)| named && identity::inside(&s, &t) && identity::inside(&t, &s)),
+    };
+    named && !volume_root && !foreign && !identity::inside(own, root) && !identity::inside(root, own)
+}
+
+/// Where a GUID path is under its volume's `Users` folder (Windows' name, any case): that folder's
+/// path and false, or `Users\<name>`'s path and true for anything at or inside a profile; None for
+/// a path elsewhere on the volume.
+fn profile_part(path: &[u16]) -> Option<(Vec<u16>, bool)> {
+    let g = identity::guid_prefix(path)?;
+    let rest = path.get(g.len()..).unwrap_or(&[]);
+    let mut parts = rest.split(|&c| c == win::BACKSLASH).filter(|p| !p.is_empty());
+    let first = parts.next()?;
+    crate::tiers::users_folder(&[first.to_vec()])?;
+    let mut at = win::join(&g, first);
+    let named = match parts.next() {
+        Some(n) => {
+            at = win::join(&at, n);
+            true
+        }
+        None => false,
+    };
+    Some((at, named))
 }
 
 /// A local drive's volume (`\\?\Volume{…}\`), for a link's letter on this PC: a fixed or
@@ -2104,6 +2080,18 @@ pub fn outside_path(s: &str) -> (String, bool, bool) {
     (out, escaped, false)
 }
 
+/// Why a job file is not one as a fixed word per class of the parser's error: never the parser's
+/// own message, which quotes the file's text (a value it did not expect, a field name).
+fn parse_word(e: &serde_json::Error) -> &'static str {
+    use serde_json::error::Category;
+    match e.classify() {
+        Category::Syntax => "not valid JSON",
+        Category::Eof => "it ends too soon",
+        Category::Data => "its fields are not in shape",
+        Category::Io => "it could not be read",
+    }
+}
+
 /// A job's file name: `rescue-<12 hex>.<ext>` (the id lower-cased), as the window names them.
 fn job_id(name: &str, ext: &str) -> Option<String> {
     let id = name.strip_prefix("rescue-")?.strip_suffix(ext)?;
@@ -2150,7 +2138,7 @@ fn job_rows(folder: &Checked, names: &[String], pc: &str, private: bool) -> Vec<
                 continue;
             }
             Err(e) => {
-                out.push(damaged("garbled", Some(e.to_string())));
+                out.push(damaged("garbled", Some(parse_word(&e).into())));
                 continue;
             }
         };
