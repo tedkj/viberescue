@@ -178,10 +178,10 @@ pub static APP: core::App = core::App {
     internal: INTERNAL,
     servers: "(VibeRescue's command line takes no share path, only drive letters)",
     commands: &[core::HELP, core::VERSION, SOURCES, CHECK, JOBS],
-    states: &["needs_admin", "ambiguous_name", "not_local", "network_drive", "not_answering", "link_on_path", "placeholder", "exe_disk", "exe_disk_unknown", "checking", "lock_failed", "time_limit"],
+    states: &["needs_admin", "ambiguous_name", "not_local", "network_drive", "not_answering", "link_on_path", "placeholder", "exe_disk", "exe_disk_unknown", "checking", "lock_failed", "time_limit", PROFILE_OFF_PC],
     notes: &[
         "VibeRescue's command line only reads in this round: sources, check and jobs. A rescue is started, stopped, resumed, ended or forgotten in VibeRescue's window for now; nothing here writes to a source, a destination or the window's jobs.",
-        "It never opens a window, a dialog or a UAC prompt, never asks for administrator rights, never changes the window's settings and sends nothing over the network (an --out file put on a mapped network drive is written there): a source or a destination on a network drive is refused by the drive's type before anything opens it, and a share path by its text. Not elevated, it reads what this account may read; another user's profile is needs_admin.",
+        "It never opens a window, a dialog or a UAC prompt, never asks for administrator rights, never changes the window's settings and sends nothing over the network (an --out file put on a mapped network drive is written there): a source or a destination on a network drive is refused by the drive's type before anything opens it, and a share path by its text. VibeRescue's own folders are named without Windows checking them, and a profile kept on a server is never opened: check and jobs then answer profile_off_pc, and an output into those folders is refused (own_folder) by its text alone. Not elevated, it reads what this account may read; another user's profile is needs_admin.",
         "A source may be a failing disk: check holds one lock per disk (a second check of it is busy), reads listings only, each with the window's own time limit and its cancel, never tries a read twice, and stops at --max. sources reads what the window's first screen reads (a disk that does not answer in 10 s is listed by its letter alone).",
         "Profile names are given (they are how a source is chosen); the name of a file or folder from inside a source never is: counts and sizes only. Disk and volume serial numbers only with --private (withheld names what was left out). Labels and names from the disk are cleaned and cut.",
         "The window's saved jobs are read read-only: a job's lock is never opened (in_use says unknown while a lock file is there), a damaged job file is reported usable false and never repaired, and nothing is pruned.",
@@ -298,14 +298,16 @@ impl Places for Strict {
     }
 }
 
-/// VibeRescue's folders as the window's `main` takes them: the profile's (`host::paths()`), or a
+/// VibeRescue's folders as the window's `main` takes them: the profile's (`host::paths_unverified`:
+/// named without Windows checking them, so a profile redirected to a share is never contacted to
+/// find them; their text is judged where they are used, `protected_with`, `on_this_pc`), or a
 /// dev home's in a dev-hooks build with VIBERESCUE_DEV_HOME set; a portable copy's beside the exe
 /// (`portable::paths`) is VibeRescue's own too, and holds the jobs when the exe is portable (a
 /// `portable` file beside it, or a removable disk), decided without `portable::detect`, which
 /// writes a probe file there.
 pub fn folders() -> Folders {
     #[allow(unused_mut)]
-    let mut p = crate::host::paths();
+    let mut p = crate::host::paths_unverified();
     #[allow(unused_mut)]
     let mut dev = false;
     // Live checks only: a dev home stands in for the profile's folders. Never in a shipped build.
@@ -379,6 +381,133 @@ fn windows_volume() -> Option<Vec<u16>> {
     Some(g[..g.iter().position(|&c| c == 0).unwrap_or(0)].to_vec())
 }
 
+// ---------- the app's own folders, judged by their text ----------
+
+/// Why a command that needs VibeRescue's own folders did nothing: one of them is not on this PC
+/// (this user's profile is kept on a server, also through a drive letter mapped to it), and
+/// nothing there is opened.
+pub const PROFILE_OFF_PC: &str = "profile_off_pc";
+
+/// Whether one of the app's own folders is on this PC, nothing contacted: its text by the path
+/// rule with no server known, then the guard's walk from the drive down (a junction onto a folder
+/// of a local drive is judged and passed, nothing followed). Not there at all is on this PC (the
+/// window makes it there); every other answer of the walk (a share, a mapped drive, a symbolic
+/// link, a junction onto anything else, Windows' own error) is not.
+pub fn on_this_pc(p: &Path) -> bool {
+    // No server known (`Strict`): one on a share is refused by its text, never contacted; a drive
+    // letter mapped to a share passes the text and is refused by the walk (Windows' drive table).
+    let Ok(c) = guard::check_path(p, Path::new(""), &Strict) else { return false };
+    matches!(guard::walk(&c, guard::WalkRules { junctions: true, ..guard::WalkRules::default() }), Ok(_) | Err(guard::WalkRefusal::Missing { .. }))
+}
+
+/// The folders no output may go into (`Protected`), and the app's own folders that are NOT on
+/// this PC (`on_this_pc`). `Protected::new` opens the own folders as given when an output is
+/// checked, so one not on this PC is left out of it and never contacted; an output inside it is
+/// refused by its text alone instead (`off_pc_refusal`), so a session connected to that server
+/// cannot replace the window's files through a share spelling. The system folders are the
+/// guard's (fetched unverified, one off this PC kept as text).
+fn protected_with(own: Vec<PathBuf>, protect_system: bool) -> (Protected, Vec<PathBuf>) {
+    let (here, off): (Vec<PathBuf>, Vec<PathBuf>) = own.into_iter().partition(|p| on_this_pc(p));
+    (Protected::new(here, protect_system), off)
+}
+
+/// What Windows' drive table says a drive letter is (`QueryDosDeviceW` on `X:`: the table of this
+/// logon session, read locally; nothing is opened or contacted): its first target, as units.
+fn dos_target(letter: u16) -> Option<Vec<u16>> {
+    use windows_sys::Win32::Storage::FileSystem::QueryDosDeviceW;
+    let name = [letter, u16::from(b':'), 0];
+    let mut buf = vec![0u16; 1024];
+    // SAFETY: a NUL-ended device name and a buffer of the length given.
+    let n = unsafe { QueryDosDeviceW(name.as_ptr(), buf.as_mut_ptr(), buf.len() as u32) } as usize;
+    if n == 0 {
+        return None;
+    }
+    let end = buf.iter().position(|&c| c == 0).unwrap_or(n);
+    buf.truncate(end);
+    Some(buf)
+}
+
+/// A path's text for comparing with a folder off this PC, nothing opened: absolute and verbatim
+/// (`cli_guard::verbatim`, text), the verbatim prefix taken off (`\\?\UNC\srv` is `\\srv`), a drive
+/// letter that `table` maps to a share written as that share (`\Device\LanmanRedirector\;Z:…\srv\
+/// share`, the newer `\Device\Mup\;LanmanRedirector\;Z:…\srv\share`, `\??\UNC\srv\share` for a
+/// `subst` onto one) and a `subst` onto a local path followed (at most four times), then lower
+/// case with no trailing separator.
+fn share_key(p: &Path, table: &dyn Fn(u16) -> Option<Vec<u16>>) -> String {
+    use std::os::windows::ffi::OsStrExt;
+    let w = |s: &str| s.encode_utf16().collect::<Vec<u16>>();
+    let starts = |v: &[u16], pre: &str| v.len() >= pre.len() && String::from_utf16_lossy(&v[..pre.encode_utf16().count()]).eq_ignore_ascii_case(pre);
+    let mut v: Vec<u16> = guard::verbatim(p, Path::new("")).as_os_str().encode_wide().collect();
+    for _ in 0..4 {
+        if starts(&v, r"\\?\UNC\") {
+            v = [w(r"\\"), v[8..].to_vec()].concat();
+        } else if starts(&v, r"\\?\") {
+            v = v[4..].to_vec();
+        }
+        let letter = v.len() >= 2 && v[1] == u16::from(b':') && v[0] < 128 && (v[0] as u8).is_ascii_alphabetic();
+        let Some(target) = letter.then(|| table(v[0])).flatten() else { break };
+        let rest = v[2..].to_vec();
+        if starts(&target, r"\??\UNC\") {
+            v = [w(r"\\"), target[8..].to_vec(), rest].concat();
+            break;
+        }
+        if starts(&target, r"\??\") {
+            v = [target[4..].to_vec(), rest].concat();
+            continue;
+        }
+        // A redirector's name for the drive: the share follows its `\;X:<id>` part.
+        let t = String::from_utf16_lossy(&target);
+        if let Some(at) = t.rfind(r"\;").and_then(|i| t[i + 2..].find('\\').map(|j| i + 2 + j + 1)) {
+            v = [w(r"\\"), w(&t[at..]), rest].concat();
+        }
+        break;
+    }
+    String::from_utf16_lossy(&v).to_lowercase().trim_end_matches('\\').to_string()
+}
+
+/// `path` is one of `folders` or inside one, by text only (`share_key`, whole parts).
+fn inside_by_share(path: &Path, folders: &[PathBuf], table: &dyn Fn(u16) -> Option<Vec<u16>>) -> bool {
+    let k = share_key(path, table);
+    folders.iter().map(|f| share_key(f, table)).any(|f| !f.is_empty() && (k == f || k.strip_prefix(&f).is_some_and(|r| r.starts_with('\\'))))
+}
+
+/// The refusal of an output file inside an own folder that is not on this PC (`protected_with`'s
+/// second value), by its text alone, in core's shape (`own_folder`), before core runs the command
+/// and before anything is opened: `--out` first, then the command's other output files (options,
+/// then positionals), as core judges them. A refused `--out` is not written; another refused
+/// file's document goes to `--out` when core would write `--out` (its own checks pass), as core
+/// does. None: core judges the line as always (a wrong line, a refused text and every other
+/// refusal stay core's).
+fn off_pc_refusal(args: &[OsString], s: &Services, protected: &Protected, off_pc: &[PathBuf], table: &dyn Fn(u16) -> Option<Vec<u16>>) -> Option<(String, i32)> {
+    let p = core::parse(&APP, args).ok()?;
+    let cwd = std::env::current_dir().unwrap_or_default();
+    let inside = |v: &std::ffi::OsStr| guard::check_path(Path::new(v), &cwd, &Strict).is_ok_and(|c| inside_by_share(c.as_path(), off_pc, table));
+    // Core names a started command by what started it.
+    let shown = p.via.map_or(p.name(), |w| w.name);
+    let refusal = |option: &str, allowed: &[&str], v: &std::ffi::OsStr| core::render::<()>(&APP, s.elevated, Some(shown), None, Some(&core::file_refusal(&APP, option, allowed, Path::new(v), guard::Refusal::OwnFolder)));
+    let opts: Vec<&Opt> = p.command.options.iter().chain(p.via.map_or(&[][..], |w| w.options)).collect();
+    let has_out = opts.iter().any(|o| o.name == "--out") || (p.via.is_none() && !p.command.hidden);
+    let out = if has_out { p.text("--out") } else { None };
+    if let Some(v) = out
+        && inside(v)
+    {
+        return Some((refusal("--out", &[".json"], v), 1));
+    }
+    let mut files: Vec<(&str, &[&str], &std::ffi::OsStr)> = opts.iter().filter_map(|o| if let (Type::File(a), false) = (o.ty, o.name == "--out") { p.text(o.name).map(|v| (o.name, a, v)) } else { None }).collect();
+    files.extend(p.command.args.iter().zip(&p.args).filter_map(|(a, v)| if let Type::File(al) = a.ty { Some((a.name, al, v.as_os_str())) } else { None }));
+    let (option, allowed, v) = files.into_iter().find(|f| inside(f.2))?;
+    let doc = refusal(option, allowed, v);
+    // A started command's `--out` is its run file's place, not this document's: nothing written.
+    if let (Some(o), None) = (out, p.via) {
+        // As core: `--out` is judged first; a refused `--out` is core's to answer.
+        let overwrite = p.given("--overwrite");
+        let c = guard::check_path(Path::new(o), &cwd, &Strict).ok()?;
+        guard::check_output(&c, &[".json"], overwrite, protected, &*s.disk.probe).ok()?;
+        let _ = (s.write)(&c, doc.as_bytes(), overwrite, protected);
+    }
+    Some((doc, 1))
+}
+
 // ---------- the cloud-synced folders ----------
 
 /// The folders a sync client uploads, read from this PC's own records (nothing is opened in
@@ -413,8 +542,10 @@ pub fn cloud_roots() -> Vec<PathBuf> {
             }
         }
     }
+    // Named without Windows checking them (`host::known_folder_unverified`), and Dropbox's file
+    // read only from one on this PC: a profile kept on a server is never contacted for it.
     for id in [&windows_sys::Win32::UI::Shell::FOLDERID_LocalAppData, &windows_sys::Win32::UI::Shell::FOLDERID_RoamingAppData] {
-        if let Some(dir) = crate::host::known_folder(id) {
+        if let Some(dir) = crate::host::known_folder_unverified(id).filter(|d| on_this_pc(d)) {
             out.extend(dropbox_folders(&dir.join("Dropbox").join("info.json")));
         }
     }
@@ -940,7 +1071,16 @@ pub fn panic_doc(command: Option<&str>, at: Option<String>) -> String {
 pub fn execute(args: &[OsString], s: &Services) -> (String, i32) {
     let write: &core::Writer = &*s.write;
     let probe = |c: &Checked| (s.disk.probe)(c);
-    let world = core::World { places: &Strict, probe: &probe, write, protected: Protected::new(s.folders.own.clone(), s.protect_system), elevated: s.elevated, cwd: std::env::current_dir().unwrap_or_default() };
+    // The own folders not on this PC are never opened; an output into one is refused by its text.
+    let (protected, off_pc) = protected_with(s.folders.own.clone(), s.protect_system);
+    if !off_pc.is_empty()
+        && let Some(refused) = off_pc_refusal(args, s, &protected, &off_pc, &dos_target)
+    {
+        return refused;
+    }
+    // check keeps its locks and jobs reads the window's jobs, both in the jobs folder.
+    let state_off_pc = !on_this_pc(&s.folders.state);
+    let world = core::World { places: &Strict, probe: &probe, write, protected, elevated: s.elevated, cwd: std::env::current_dir().unwrap_or_default() };
     let prepare = |p: &core::Parsed| {
         // Live checks only: a panic on purpose, to see the hook answer. Never in a shipped build.
         #[cfg(feature = "dev-hooks")]
@@ -963,6 +1103,7 @@ pub fn execute(args: &[OsString], s: &Services) -> (String, i32) {
         line(p)
     };
     core::execute(&APP, args, &world, prepare, |l: Line, call: &Call| match l {
+        Line::Check { .. } | Line::Jobs { .. } if state_off_pc => Outcome::fail(Failure::refused("VibeRescue's own folder is not on this PC (this user's profile is kept on a server), so nothing was read or written there.", PROFILE_OFF_PC)),
         Line::Sources { private } => sources(private, s, call),
         Line::Check { source, to, max, private } => check(&source, &to, max, private, s, call),
         Line::Jobs { private } => jobs(private, s, call),
