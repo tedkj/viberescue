@@ -2066,11 +2066,20 @@ impl App {
 }
 
 /// Measurements on a one-disk PC (dev-hooks builds with VIBERESCUE_DEV_ANY_DISK set, never
-/// shipped): the disk checks are off.
-fn dev_any_disk() -> bool {
+/// shipped): the disk checks are off, and only for places (GUID-form final paths) that all lie
+/// inside the folder holding VIBERESCUE_DEV_HOME (a scratch "disk" and destination).
+#[allow(unused_variables)]
+fn dev_any_disk(paths: &[&[u16]]) -> bool {
     #[cfg(feature = "dev-hooks")]
-    if std::env::var_os("VIBERESCUE_DEV_ANY_DISK").is_some() {
-        return true;
+    if std::env::var_os("VIBERESCUE_DEV_ANY_DISK").is_some()
+        && let Some(home) = std::env::var_os("VIBERESCUE_DEV_HOME")
+        && let Some(parent) = std::path::Path::new(&home).parent()
+    {
+        use std::os::windows::ffi::OsStrExt;
+        let units: Vec<u16> = parent.as_os_str().encode_wide().collect();
+        if let Ok((scratch, _)) = crate::identity::locate(&win::verbatim(&units)) {
+            return !paths.is_empty() && scratch.len() > 49 && paths.iter().all(|p| crate::identity::inside(p, &scratch));
+        }
     }
     false
 }
@@ -2183,7 +2192,7 @@ pub(crate) fn watched<T: Send + 'static>(waiting: &Arc<AtomicUsize>, limit: Dura
 /// The source is not the disk VibeRescue runs from: its disks and the exe's are disjoint. The
 /// exe's disks unknown (and not a share) cannot prove it (RESCUE-12).
 pub(crate) fn not_the_exe_disk(world: &dyn World, local: &Local) -> Result<(), String> {
-    if dev_any_disk() {
+    if dev_any_disk(&[&local.final_path]) {
         return Ok(());
     }
     match (world.exe_disks(), local.disks.as_ref()) {
@@ -2195,7 +2204,11 @@ pub(crate) fn not_the_exe_disk(world: &dyn World, local: &Local) -> Result<(), S
 
 /// The pair's verdict (off for measurements only: `dev_any_disk`).
 fn pair(src: &Local, dst: &Place) -> Verdict {
-    if dev_any_disk() {
+    let dst_path: &[u16] = match dst {
+        Place::Local(l) => &l.final_path,
+        Place::Remote { .. } => &[],
+    };
+    if dev_any_disk(&[&src.final_path, dst_path]) {
         return Verdict::Ok { warnings: vec!["Measurement build: the disk check is off.".into()] };
     }
     identity::check_pair(src, dst)

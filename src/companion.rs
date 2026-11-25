@@ -4,12 +4,16 @@
 //! module is the companion's (family rule F5). Exactly one JSON document on stdout and an exit
 //! code; no window, dialog, elevation, release-list check or prefs write, and no network.
 //!
-//! This round only reads: `sources` (the volumes and the user profiles on them, as the window's
-//! first screen lists them, `profiles::volumes` and `profiles::profiles`), `check` (a planned
-//! rescue judged before anything is copied: is the source readable by this account, how much is
-//! there, does it fit, may the destination take it) and `jobs` (the window's saved rescue jobs,
-//! read read-only). Starting, stopping and resuming a rescue write a customer's data: they stay in
-//! the window until the file-writers round.
+//! The readers: `sources` (the volumes and the user profiles on them, as the window's first
+//! screen lists them, `profiles::volumes` and `profiles::profiles`), `check` (a planned rescue
+//! judged before anything is copied: is the source readable by this account, how much is there,
+//! does it fit, may the destination take it), `jobs` (the window's saved rescue jobs, read
+//! read-only) and `history` (the checks this command line saved). The writers (the file-writers
+//! round, `companion_run.rs`): `check` saves its pre-flight under an id when its verdict is ok,
+//! `run <check id>` starts exactly that rescue with the window's own engine, unelevated, into a
+//! new job folder made by handle; `resume <job>` carries a job on; `start run|resume`, `status`,
+//! `stop` (= the window's close: the job stays resumable) and `runs` follow background runs
+//! through the shared run module (`cli_runs`). Nothing on a source is ever written.
 //!
 //! The source is a stranger's disk that may be failing, so every read of it is patient and
 //! bounded. `check` takes a lock per source disk first (`cli-check-disk<N>.lock` in the app's own
@@ -38,8 +42,18 @@
 //!
 //! The window's files are the window's (F16): `jobs` lists its state folder and reads each job's
 //! files through the guard's capped reader, never opens a job's lock (whether a window holds a job
-//! is told by the lock file's presence, or said to be unknown), and repairs, prunes or renames
-//! nothing.
+//! is told by the lock file's presence, or said to be unknown), and repairs or renames nothing.
+//! Every command but help, version and sources first deletes the job record files nobody needs
+//! any more (`companion_run::prune_orphans`: an ended or job-less job's `.placed`, and the
+//! `.files`/`.log`/`.placed` of a job with no job file whose lock nobody holds). A run or resume takes the job's lock the way the window takes it (the same file, no
+//! sharing, deleted when closed) for the run only, and writes the job's record in the window's
+//! formats through the engine.
+//!
+//! Dev-hooks builds (live checks, never shipped): VIBERESCUE_DEV_HOME is required for every
+//! command but help and version (`dev_home`); VIBERESCUE_DEV_ANY_DISK lifts the disk checks (the
+//! same disk, the Windows volume) only for a source and a destination that both lie inside the
+//! dev home's own parent folder; VIBERESCUE_DEV_PAUSE=<point> stops a run at that point for a
+//! kill test (`companion_run::pause_point`).
 
 use crate::cli_core::{self as core, Arg, Call, Cmd, Def, Failure, J, Opt, Outcome, Type, Usage};
 use crate::cli_guard::{self as guard, Checked, Places, Probe, Protected};
@@ -58,6 +72,11 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
+
+/// An object in the order written.
+macro_rules! obj {
+    ($($k:literal => $v:expr),* $(,)?) => { J::Obj(vec![$(($k.to_string(), J::from($v))),*]) };
+}
 
 /// A panic's one sentence (`internal`): nothing of the panic's own text, which may hold anything.
 pub const INTERNAL: &str = "Something went wrong inside VibeRescue; this is a bug.";
@@ -111,6 +130,12 @@ const IN_USE_VALUES: &[&str] = &["no", "unknown"];
 const RESUME_BY_VALUES: &[&str] = &["window", "window_admin"];
 const NOT_RESUMABLE_VALUES: &[&str] = &["ended", "other_pc", "records", "may_be_open"];
 const START_BY_VALUES: &[&str] = &["window", "window_admin", "window_asks"];
+const RUN_STATE_VALUES: &[&str] = &["finished", "stopped", "paused", "failed"];
+const PAUSE_VALUES: &[&str] = &["time_limit", "stopped", "source_gone", "dest_full", "dest_gone", "dest_changed", "needs_skip_denied"];
+const CHECK_STATE_VALUES: &[&str] = &["saved", "claimed", "started", "expired"];
+const JOB_STATUS_VALUES: &[&str] = &["unfinished", "stopped", "finished", "gone", "unreadable"];
+const RUN_FILE_STATES: &[&str] = &["waiting", "running", "done", "stopped", "failed", "paused", "interrupted"];
+const HEALTH_VALUES: &[&str] = &["normal", "slow", "struggling", "failing"];
 /// A path read from a job file is cut at this many characters (`outside_path`).
 const PATH_CAP: usize = 1024;
 
@@ -136,7 +161,7 @@ const SOURCE_ARG: Arg = Arg {
 
 const CHECK: Cmd = Cmd {
     name: "check",
-    purpose: "Judge a planned rescue without changing or creating anything: can this account read the source, how much is there (counted as the rescue's own walk counts it), does it fit, and may the destination take it.",
+    purpose: "Judge a planned rescue without copying or creating anything there: can this account read the source, how much is there (counted as the rescue's own walk counts it), does it fit, and may the destination take it. With verdict ok it saves the pre-flight under an id (check_id) in VibeRescue's own folder, which run starts.",
     args: &[SOURCE_ARG],
     options: &[
         Opt::value("--to", Type::Path, Def::None, "The destination folder (required): an existing folder on another local disk. Never created. A network drive is refused (network_drive); the Windows volume, a cloud-synced folder, the source itself or anything inside it, VibeRescue's own folders and the source's own disk are refused as verdict codes (why_not)."),
@@ -144,12 +169,12 @@ const CHECK: Cmd = Cmd {
         core::private("Also give the serial numbers of the source's and the destination's disks (withheld names them)."),
     ],
     examples: &["check E:\\Users\\Ola --to F:\\Rescue", "check E:\\ --to F:\\Rescue --max 5m", "check \"E:\\Old PC\\Photos\" --to F:\\Rescue --private --out check.json"],
-    result: "summary (counts, sizes and the caller's own two paths; never a name from the disk), start_by (of start_by_values, or null when refused: window; window_admin, the window reads the source with administrator rights; window_asks, the window asks first whether the two disks differ), verdict (of verdict_values: ok, nothing stands in the way; needs_admin, the source needs administrator rights to read, which this command line never asks for; unproven, Windows cannot tell the two disks apart; refused, see why_not), why_not [ codes of why_not_values ], warnings [ codes of warning_values ], source { path, kind (of kind_values), letter, readable, needs_admin, volume_label, file_system, disk_model, disk_serial (with --private), settings (true: program settings go too, saved passwords and sign-ins included: the copy is as sensitive as the passwords) }, size (null when the source could not be read: { state (of size_state_values), complete, files, bytes, copy_bytes (what the rescue copies: files on this disk, not cloud-only or encrypted ones), online_only, encrypted, caches, online_folders (cloud folders not on this disk, never listed), folders_unread, denied_folders (folders this account may not list: needs_admin, each counted), links (links to places outside the source, not followed), bad_names, profile_links_not_followed (profile folders that are links the rescue's walk would follow and this count does not: see the notes; each is counted in links too), tiers [ { tier, name, files, bytes, copy_bytes } ] (in the rescue's order), cut_tier (the tier the time limit cut, or null), seen_so_far { folders, files, bytes } (what the cut tier's listings showed before the limit; null when nothing was cut) }), destination { path, letter, file_system, free_bytes (measured now), fits (true or false; null while unknown), disk_model, disk_serial (with --private) }, elapsed_ms, max_ms, withheld. Sizes are bytes; labels and models are cleaned and cut at 120 characters.",
+    result: "summary (counts, sizes and the caller's own two paths; never a name from the disk), check_id (verdict ok: the pre-flight saved under this id, which run starts; else null), expires (when run stops taking it: a day after), not_saved (why a pre-flight with verdict ok could not be saved: the guard's word, or incomplete when the check could not tell the source's or the destination's identity; else null), start_by (of start_by_values, or null when refused: window; window_admin, the window reads the source with administrator rights; window_asks, the window asks first whether the two disks differ), verdict (of verdict_values: ok, nothing stands in the way; needs_admin, the source needs administrator rights to read, which this command line never asks for; unproven, Windows cannot tell the two disks apart; refused, see why_not), why_not [ codes of why_not_values ], warnings [ codes of warning_values ], source { path, kind (of kind_values), letter, readable, needs_admin, volume_label, file_system, disk_model, disk_serial (with --private), settings (true: program settings go too, saved passwords and sign-ins included: the copy is as sensitive as the passwords) }, size (null when the source could not be read: { state (of size_state_values), complete, files, bytes, copy_bytes (what the rescue copies: files on this disk, not cloud-only or encrypted ones), online_only, encrypted, caches, online_folders (cloud folders not on this disk, never listed), folders_unread, denied_folders (folders this account may not list: needs_admin, each counted), links (links to places outside the source, not followed), bad_names, profile_links_not_followed (profile folders that are links the rescue's walk would follow and this count does not: see the notes; each is counted in links too), tiers [ { tier, name, files, bytes, copy_bytes } ] (in the rescue's order), cut_tier (the tier the time limit cut, or null), seen_so_far { folders, files, bytes } (what the cut tier's listings showed before the limit; null when nothing was cut) }), destination { path, letter, file_system, free_bytes (measured now), fits (true or false; null while unknown), disk_model, disk_serial (with --private) }, elapsed_ms, max_ms, withheld. Sizes are bytes; labels and models are cleaned and cut at 120 characters.",
     notes: &[
         "It walks the whole source, as the rescue's own first walk does: one listing of every folder in it, nothing else. On a weak disk that is real wear and time (every folder of a whole volume is read once, a busy profile can hold hundreds of thousands): run it once per source, not in a loop, and give --max to bound it. No file is opened, no read is tried twice, cloud placeholders are never opened or listed. Links are never followed, with one exception: a profile's own Desktop, Documents, Downloads, Pictures, Music, Videos, Favorites, Contacts, Links, Saved Games, Searches or 3D Objects that is a link to another folder of the same physical disk is followed, unless that folder is a volume's root, the source itself, inside it or holding it (each such link is counted in profile_links_not_followed). Another check of the same disk waits for nothing: it is refused busy (state checking).",
         "The source's and the destination's paths are walked from the drive's root, each part found in its parent's listing by Windows' own case-blind compare, never followed; a part that two entries answer to is refused (ambiguous_name). Everything after that opens the path made of the names the walk found, never the text given, and checks that what it opened is what the walk listed.",
-        "To hold its lock a check makes VibeRescue's own data folder when it is not there yet (on a PC where the window never ran), and only that folder: inside the part of its path that is there, never through a link.",
-        "A source that belongs to another user (a profile from another PC's disk) answers verdict needs_admin and exit 0: this command line never asks for administrator rights; VibeRescue's window does, at Start. From an elevated shell the same command reads what that token may read.",
+        "To hold its lock a check makes VibeRescue's own data folder when it is not there yet (on a PC where the window never ran), and only that folder: inside the part of its path that is there, never through a link. A pre-flight is saved there (checks\\<id>.json, never over another file; pre-flights go 30 days after they were made). It binds the source and the destination by identity; run judges everything again and takes it once, within a day.",
+        "A source that belongs to another user (a profile from another PC's disk) answers verdict needs_admin and exit 0 and saves no pre-flight: this command line never asks for administrator rights; VibeRescue's window does, at Start. From an elevated shell the same command reads what that token may read.",
     ],
     values: &[("start_by", START_BY_VALUES), ("verdict", VERDICT_VALUES), ("why_not", WHY_NOT_VALUES), ("warnings", WARNING_VALUES), ("kind", KIND_VALUES), ("state", SIZE_STATE_VALUES)],
     ..Cmd::EMPTY
@@ -163,10 +188,195 @@ const JOBS: Cmd = Cmd {
         core::private("Also give the disks' and volumes' serial numbers kept with each job (withheld names them)."),
     ],
     examples: &["jobs", "jobs --private --limit 5"],
-    result: "summary (counts only), jobs [ { id, usable (false: the job's file could not be read as one: damage says why, detail Windows' words or a fixed phrase for why it is no job file, never its text; nothing else is given for it and nothing is repaired), status (of status_values), kind (of kind_values), label (what the window calls the source: a profile's or volume's name, or a folder's), created, ended, this_pc (the job was started on this PC), helper (started with administrator rights: resuming it needs them again; this command line will never resume such a job), settings (program settings, saved passwords included, are part of the copy), source { volume_label, disk_model, disk_serial and volume_serial (with --private) }, destination { display (the job's folder on the destination, as the job file has it: outside text, every control or invisible character written visibly as \\u{...}, cut at 1024 characters), display_escaped, display_cut, unproven (started although the disks could not be told apart), disk_model, disk_serial and volume_serial (with --private) }, records (true: the job's list of every file it walked and its log, the customer's file names, are in VibeRescue's data folder; they go when the job ends, or with the window's Stop or Forget), damaged_records, progress { files_walked, files_done } (an unfinished job's, from its records) or null, progress_state (of progress_state_values), in_use (of in_use_values: no, no window or copy has the job open; unknown, its lock file is there, held by a window or left by a power cut: the lock is never opened to tell), resumable (VibeRescue's window would offer to resume it and nothing may have it open now), not_resumable (of not_resumable_values, or null: ended; other_pc; records, its records are missing or damaged; may_be_open, its lock file is there), resume_by (of resume_by_values, or null: window, or window_admin with one administrator prompt) } ], jobs_total, more, withheld. Times are local RFC 3339 with the offset.",
+    result: "summary (counts only), jobs [ { id, usable (false: the job's file could not be read as one: damage says why, detail Windows' words or a fixed phrase for why it is no job file, never its text; nothing else is given for it and nothing is repaired), status (of status_values), kind (of kind_values), label (what the window calls the source: a profile's or volume's name, or a folder's), created, ended, this_pc (the job was started on this PC), helper (started with administrator rights: resuming it needs them again; this command line will never resume such a job), settings (program settings, saved passwords included, are part of the copy), source { volume_label, disk_model, disk_serial and volume_serial (with --private) }, destination { display (the job's folder on the destination, as the job file has it: outside text, every control or invisible character written visibly as \\u{...}, cut at 1024 characters), display_escaped, display_cut, unproven (started although the disks could not be told apart), disk_model, disk_serial and volume_serial (with --private) }, records (true: the job's list of every file it walked and its log, the customer's file names, are in VibeRescue's data folder; they go when the job ends, or with the window's Stop or Forget), damaged_records, progress { files_walked, files_done } (an unfinished job's, from its records) or null, progress_state (of progress_state_values), in_use (of in_use_values: no, no window or copy has the job open; unknown, its lock file is there, held by a window or left by a power cut: the lock is never opened to tell), resumable (VibeRescue's window would offer to resume it and nothing may have it open now), not_resumable (of not_resumable_values, or null: ended; other_pc; records, its records are missing or damaged; may_be_open, its lock file is there), resume_by (of resume_by_values, or null: window, or window_admin with one administrator prompt), command_line (true: this command line's resume takes it: unfinished, this PC's, its records there, no administrator rights, a local destination, started with the disks told apart; it still answers busy while anyone holds it) } ], jobs_total, more, withheld. Times are local RFC 3339 with the offset.",
     values: &[("status", STATUS_VALUES), ("kind", KIND_VALUES), ("progress_state", PROGRESS_STATE_VALUES), ("damage", DAMAGE_VALUES), ("in_use", IN_USE_VALUES), ("not_resumable", NOT_RESUMABLE_VALUES), ("resume_by", RESUME_BY_VALUES)],
     ..Cmd::EMPTY
 };
+
+/// What `run` and `resume` answer (and a background run's file at its end).
+const RUN_RESULT: &str = "summary (counts, sizes and the job's id; never a name from the disk), state (of state_values: finished, every tier and both passes done; stopped, at --max or by stop, the job kept: resume carries on; paused, the engine paused for its source or destination and the run ended there, the job kept; failed), pause_reason (of pause_reason_values, or null), job { id, label (what the window calls the source), kind, folder (the job folder made on the destination), created, resumable }, check (the check id it started from; null for resume), totals { files, done, partly, deferred (left for pass 2), not_copied, needs_admin (items this account may not read, never copied by this command line: each counted, the window's report names them), bytes_total, bytes_done, bytes_written }, resumed (resume only: { redone (files the record said done that the destination does not hold as recorded: copied again), temps_listed (parts of the job's own record found), temps_unlisted (part or sidecar names its record does not name: left alone, never deleted), temps_scan_cut }), refused_writes (the engine's calls the destination refused: a name outside the job folder, a link met in it, a part the run did not make), report ({ file, written, names, not_written } or null), settings (program settings, saved passwords included, are part of the copy), elapsed_ms, withheld. error.code partial (state time_limit, stopped, a pause_reason, needs_skip_denied) when the job is kept unfinished.";
+
+const RUN_OPTIONS: &[Opt] = &[
+    Opt::flag("--skip-denied", "Go on without the folders of the source this account may not read (another user's profile on a volume): required when the check found such folders; without it a run that meets another user's profile stops before its first file."),
+    Opt::value("--report", Type::File(&[".html"]), Def::None, "Write the window's customer report there when the run ends (finished, stopped or paused), never over a file that is there (--overwrite does not apply to it). The names of the files not copied, and the disk's serial, go in only with --private."),
+    Opt::value("--customer", Type::Text("name"), Def::None, "The customer's name on the report (needs --report); it goes nowhere else."),
+    Opt::value("--max", Type::Duration { min_ms: 1000, max_ms: 86_400_000 }, Def::None, "How long the run may go on. Then it stops at the engine's next checkpoint (between files, or between reads of a long file), the job kept: resume carries on (error.code partial, state time_limit)."),
+    core::private("Also the names of the files not copied and the disk's serial in the report (withheld names what was left out)."),
+];
+
+const RUN: Cmd = Cmd {
+    name: "run",
+    purpose: "Start the rescue a saved check judged: the source and the destination are walked and judged again, a new job folder is made in the destination, and VibeRescue's own copy runs (the window's engine, without administrator rights) until it is done, --max, or a pause for a disk. It only reads the source; nothing there is ever changed.",
+    args: &[Arg { name: "check", ty: Type::Text("check id"), required: true, many: false, meaning: "The check_id a check answered (16 hex digits). It binds the source and the destination by identity, starts one rescue only, and is taken for a day after the check." }],
+    options: RUN_OPTIONS,
+    needs: &[("--customer", "--report")],
+    examples: &["run 3f2a91c04b7e5d18", "run 3f2a91c04b7e5d18 --report F:\\Rescue\\ola.html --customer \"Ola Nordmann\""],
+    result: RUN_RESULT,
+    notes: &[
+        "Everything check refuses is refused again here (state words): the same disk (same_disk), the Windows volume (system_volume), a cloud folder (cloud_folder), inside the source (inside_source) or holding it (holds_source), VibeRescue's own folders (own_folder), a network drive (network_drive), the disk VibeRescue runs from (exe_disk), disks Windows cannot tell apart (needs_window), less free space than the check counted (not_enough_space), another user's source (needs_admin); a source or destination that is not the one the check judged is changed; a check older than a day is expired, made on another PC other_pc, used already used.",
+        "The job folder (VibeRescue <date> <label>, or with (2) when one is there) is made inside the destination by its handle and held for the whole run, so neither it nor any folder above it can be renamed or swapped meanwhile; every folder and file of the copy is made inside it by handle, never through a link, each file under its part name and renamed into place, never over another file. One rescue runs at a time (busy, state cap), and one per source disk (busy, checking).",
+        "The job's record (rescue-<id>.json, .files and .log in VibeRescue's data folder) is the window's: VibeRescue's window shows and resumes the job, and its file list and log go when the job ends, as in the window. Started from an elevated shell, the job is saved as needing administrator rights (the window resumes it; this command line never does).",
+    ],
+    values: &[("state", RUN_STATE_VALUES), ("pause_reason", PAUSE_VALUES)],
+    startable: true,
+    ends: true,
+    default_notes: &[("--max", "110s; under start: 24h")],
+    ..Cmd::EMPTY
+};
+
+const RESUME: Cmd = Cmd {
+    name: "resume",
+    purpose: "Carry on with an unfinished rescue job (jobs lists them; command_line true): one this command line started, or one VibeRescue's window started without administrator rights that nobody holds now. The window's own resume steps, everything proved again: the job's lock, the source found by its volume serial, root folder and label, the destination's job folder by its name and marker, the record replayed.",
+    args: &[Arg { name: "job", ty: Type::Text("job id"), required: true, many: false, meaning: "The job's id as jobs lists it (12 hex digits)." }],
+    options: RUN_OPTIONS,
+    needs: &[("--customer", "--report")],
+    examples: &["resume 3f2a91c04b7e", "resume 3f2a91c04b7e --max 30m"],
+    result: RUN_RESULT,
+    notes: &[
+        "Refused (state words): window_admin (the job reads its source with administrator rights: the window resumes it), needs_window (a share destination, disks that could not be told apart, a destination disk with another hardware serial), open_in_window (busy: a window or another command line holds the job), ended, other_pc, records (its records are missing or damaged), source_gone (the source the job started from is not here), not_same_dest (the job folder or its marker is not there), and every refusal run gives.",
+        "A file the record says is done is skipped only when the destination holds it at its recorded name with its recorded size; otherwise it is copied again, under a numbered name when its name is taken. The source is never read to decide. A part found in place goes on from what its sidecar proves (the destination is read back, never the source). Only parts of this job's own pattern that its record names are ever deleted or cut; any other part or sidecar name is left alone and counted (temps_unlisted).",
+    ],
+    values: &[("state", RUN_STATE_VALUES), ("pause_reason", PAUSE_VALUES)],
+    startable: true,
+    ends: true,
+    default_notes: &[("--max", "110s; under start: 24h")],
+    ..Cmd::EMPTY
+};
+
+const HISTORY: Cmd = Cmd {
+    name: "history",
+    purpose: "The pre-flights this command line's check saved, newest first: whether each started a rescue, and how that job stands now.",
+    options: &[core::limit(1, 1000, 20, "How many checks are listed.")],
+    examples: &["history", "history --limit 5"],
+    result: "summary (counts only), checks [ { id, made, expires, state (of state_values: saved, ready for run; claimed, a run took it and was cut short before the job's record was written: run takes it again once nobody holds that job; started; expired), kind, source (the source path the check judged), destination, job (the job's id, or null), job_status (of job_status_values, or null: unfinished, stopped, finished, gone: its job file is not there any more, unreadable) } ], checks_total, skipped (files that could not be read as pre-flights), more.",
+    values: &[("state", CHECK_STATE_VALUES), ("job_status", JOB_STATUS_VALUES)],
+    ..Cmd::EMPTY
+};
+
+const START: Cmd = Cmd {
+    purpose: "Start run or resume in the background and answer at once with the run's id: a rescue takes hours. status, stop and runs follow it; the job's id is in its run file once it began.",
+    result: "summary, run { id, file, pid, pid_started, command }. The run file (in VibeRescue's runs folder, or at start's --out; status reads it) says state waiting, running (progress: the job's counts and current, the file being copied as a path below the source), then done, stopped, paused, failed or interrupted, with the run's answer at the end. While a run is going its file is replaced whole now and then: a reader that finds it missing for an instant should try once more. The id's form is checked at once; the background copy judges everything (the check or the job, the source, the destination) before it makes anything, and its run file ends failed with the refusal when it refuses. A link at VibeRescue's own runs folder refuses background runs (error.state link).",
+    ..core::START
+};
+
+const STATUS: Cmd = Cmd {
+    purpose: "The state of a background run or resume, rebuilt from its run file.",
+    result: "summary, state (of state_values), stale (true: a going run whose process is gone), quiet_ms, settled (true: this status found the run's process gone and marked its run file interrupted; the job stays unfinished: resume carries on), run { id, file, pid, pid_started, command, check, job }, progress { label, pass, tier, walking, files, done, partly, deferred, not_copied, needs_admin, bytes_total, bytes_done, bytes_written, health, current (the file being copied: a path below the source, data only; null once the run ended) }, end ({ state, pause_reason } at the end, else null), error { code, message, state } when the run did not finish its job. The job's own record (the window's) holds the customer's file list and log until the job ends; only the window's Stop or Forget removes them before.",
+    values: &[("state", RUN_FILE_STATES), ("health", HEALTH_VALUES)],
+    ..core::STATUS
+};
+
+const STOP: Cmd = Cmd {
+    purpose: "Ask a background run or resume to stop: it stops as VibeRescue's window does when it is closed (between files, or between reads of a long file), the job kept unfinished: resume, or the window's offer, carries on. Nothing is deleted and no process is ended.",
+    result: "id, state (the state the run ended in: stopped; for a run that had ended already, that state), job. A run that does not answer within 10 seconds (a read Windows still waits on, on a failing disk) is left running: busy, state not_finished; it stops when that read ends.",
+    ..core::STOP
+};
+
+const RUNS: Cmd = Cmd {
+    purpose: "List the background runs and resumes, newest first.",
+    result: "summary, runs [ { id, file, state, stale, quiet_ms, command, job, progress { files, done, not_copied, bytes_done, bytes_total }, summary } ], runs_total, skipped (run files that could not be read), more. A run whose process is gone is marked interrupted as it is listed. Run files go 30 days after they were made.",
+    ..core::RUNS
+};
+
+/// The background copy of `start run|resume`: `_detached <id> <file> <command> ...`.
+const DETACHED: Cmd = Cmd {
+    name: CHILD,
+    hidden: true,
+    starts: true,
+    args: &[
+        Arg { name: "id", ty: Type::RunId, required: true, many: false, meaning: "" },
+        Arg { name: "file", ty: Type::Path, required: true, many: false, meaning: "" },
+        Arg { name: "command", ty: Type::Text("command name"), required: true, many: false, meaning: "" },
+    ],
+    ..Cmd::EMPTY
+};
+
+/// The background copy's command word.
+pub const CHILD: &str = "_detached";
+
+/// Every `error.state` word VibeRescue's command line gives beyond core's.
+const STATES: &[&str] = &[
+    "needs_admin",
+    "ambiguous_name",
+    "not_local",
+    "network_drive",
+    "not_answering",
+    "link_on_path",
+    "placeholder",
+    "exe_disk",
+    "exe_disk_unknown",
+    "checking",
+    "lock_failed",
+    "time_limit",
+    PROFILE_OFF_PC,
+    "dev_home",
+    // the writers (run, resume)
+    "unknown_folder",
+    "not_a_folder",
+    "damaged",
+    "other_pc",
+    "expired",
+    "used",
+    "changed",
+    "needs_skip_denied",
+    "dest_link",
+    "dest_not_folder",
+    "dest_not_answering",
+    "dest_unknown",
+    "cloud_folder",
+    "system_volume",
+    "inside_source",
+    "holds_source",
+    "same_disk",
+    "needs_window",
+    "not_enough_space",
+    "window_admin",
+    "open_in_window",
+    "ended",
+    "records",
+    "source_gone",
+    "not_same_dest",
+    "dest_full",
+    "dest_gone",
+    "dest_changed",
+    "stopped",
+    "busy",
+    "exists",
+    // the guard's walk words (the destination walked again, the own folders held)
+    "network",
+    "odd_name",
+    "too_deep",
+    "not_found",
+    // the run module's (start, status, stop, runs)
+    "paused",
+    "interrupted",
+    "cap",
+    "moved",
+    "record_broken",
+    "bad_settle",
+    "live_run",
+    "lock_broken",
+    "slot_broken",
+    "not_begun",
+    "ended_at_start",
+    "not_prepared",
+    "not_ours",
+    "not_ended",
+    "bad_config",
+    "place_refused",
+    "place_moved",
+    "place_unpinned",
+    "other_build",
+    "bad_name",
+    "pending",
+    "bad_body",
+    "relative_place",
+    "not_run_file",
+    "running",
+    "gone",
+    "not_finished",
+    "own_name",
+];
 
 /// VibeRescue's command line as `cli_core` takes it.
 pub static APP: core::App = core::App {
@@ -174,18 +384,25 @@ pub static APP: core::App = core::App {
     title: "VibeRescue",
     exe: "VibeRescue-cli.exe",
     version: crate::VERSION,
-    purpose: "Finds what can be rescued from a failing or foreign disk and judges a planned rescue: the disks and user profiles, whether the source can be read, how much is there, whether it fits and whether the destination may take it. Its command line copies nothing yet: the rescue itself runs in VibeRescue's window.",
+    purpose: "Gets a person's files off a failing or foreign disk: finds the disks and user profiles, judges a planned rescue (whether the source can be read, how much is there, whether it fits and whether the destination may take it) and runs it with VibeRescue's own patient copy into a new folder on another disk, resumable, with a report of what could not be saved. It only ever reads the source.",
     internal: INTERNAL,
     servers: "(VibeRescue's command line takes no share path, only drive letters)",
-    commands: &[core::HELP, core::VERSION, SOURCES, CHECK, JOBS],
-    states: &["needs_admin", "ambiguous_name", "not_local", "network_drive", "not_answering", "link_on_path", "placeholder", "exe_disk", "exe_disk_unknown", "checking", "lock_failed", "time_limit", PROFILE_OFF_PC],
+    commands: &[core::HELP, core::VERSION, SOURCES, CHECK, RUN, RESUME, JOBS, HISTORY, START, STATUS, STOP, RUNS, DETACHED],
+    states: STATES,
+    // A run file named by its path is read as an input file.
+    reads_files: true,
     notes: &[
-        "VibeRescue's command line only reads in this round: sources, check and jobs. A rescue is started, stopped, resumed, ended or forgotten in VibeRescue's window for now; nothing here writes to a source, a destination or the window's jobs.",
-        "It never opens a window, a dialog or a UAC prompt, never asks for administrator rights, never changes the window's settings and sends nothing over the network (an --out file put on a mapped network drive is written there): a source or a destination on a network drive is refused by the drive's type before anything opens it, and a share path by its text. VibeRescue's own folders are named without Windows checking them, and a profile kept on a server is never opened: check and jobs then answer profile_off_pc, and an output into those folders is refused (own_folder) by its text alone. Not elevated, it reads what this account may read; another user's profile is needs_admin.",
-        "A source may be a failing disk: check holds one lock per disk (a second check of it is busy), reads listings only, each with the window's own time limit and its cancel, never tries a read twice, and stops at --max. sources reads what the window's first screen reads (a disk that does not answer in 10 s is listed by its letter alone).",
-        "Profile names are given (they are how a source is chosen); the name of a file or folder from inside a source never is: counts and sizes only. Disk and volume serial numbers only with --private (withheld names what was left out). Labels and names from the disk are cleaned and cut.",
-        "The window's saved jobs are read read-only: a job's lock is never opened (in_use says unknown while a lock file is there), a damaged job file is reported usable false and never repaired, and nothing is pruned.",
+        "It writes only a rescue: run and resume make one new job folder on the destination (by handle, never through a link, never over a file) and VibeRescue's own records; check saves its pre-flight; nothing on a source is ever written, renamed or deleted. It never opens a window, a dialog or a UAC prompt, never asks for administrator rights (no backup privilege, no helper, no raw disk access: elevated it does exactly the same, and a job started so is saved as needing them), never starts a program but its own background copy (start), and never changes the window's settings.",
+        "It sends nothing over the network (an --out or --report file put on a mapped network drive is written there): a source or a destination on a network drive is refused by the drive's type before anything opens it, and a share path by its text. VibeRescue's own folders are named without Windows checking them, and a profile kept on a server is never opened: every command but help, version and sources then answers profile_off_pc, and an output into those folders is refused (own_folder) by its text alone. Not elevated, it reads what this account may read; another user's profile is needs_admin.",
+        "A source may be a failing disk: one rescue runs at a time, and one lock per source disk keeps a check and a rescue of the same disk apart (busy, checking). check reads listings only, each with the window's own time limit and its cancel, never tries a read twice, and stops at --max; a rescue reads what the window's rescue reads, with the window's per-read limits and watchdog, and nothing more (no pre-read, no second pass of its own, no verify by reading the source again: each copy is checked by reading the destination back).",
+        "Source files are opened for reading only, by handle, each proved to be the file the rescue's walk listed (its file id, size and last write; another is not copied, code 1006; a link on the way, code 4395): Windows may update their last-access time; nothing else on the source is written. Every output (--out, --report, start's --out) that would land on the source's disk is refused (inside_source, same_disk).",
+        "Profile names and job labels are given (they are how a source is chosen); the name of a file or folder from inside a source is not, except the file a background run copies right now (status: current; the run file holds that relative path while the run goes, and it is cleared when the run ends or is settled; a run whose process is gone shows none) and, with --private, in a report: counts and sizes only. Disk and volume serial numbers only with --private (withheld names what was left out). Labels and names from the disk are cleaned and cut.",
+        "The window's saved jobs are read read-only by jobs: a job's lock is never opened while the job may be resumed (in_use says unknown while a lock file is there), and a damaged job file is reported usable false and never repaired. run and resume take a job's lock as the window does, for the run only. Every command but help, version and sources first deletes, by handle, the job record files nobody needs any more: a rescue-<id>.placed whose job has ended or has no job file, and a rescue-<id>.files, .log or .placed with no job file at all whose lock nobody holds (a run killed before its job file was written); nothing else.",
+        "While a job is unfinished, no command writes an --out file onto its source's volume or disk (same_disk), wherever that job came from; a source that is not mounted now is not there to be written.",
     ],
+    on_panic: Some(panic_marks_run),
+    on_refused: Some(copy_refused),
+    run_id: Some(crate::cli_runs::is_id),
     ..core::App::EMPTY
 };
 
@@ -202,6 +419,13 @@ pub type StepList<'a> = dyn Fn(&[u16]) -> Result<Vec<Entry>, Fail> + 'a;
 pub type DisksFn = dyn Fn(&[u16]) -> Option<Vec<u32>> + Send + Sync;
 /// The profiles on these volumes, None when they did not answer in time.
 pub type ProfilesFn = dyn Fn(&[Vol]) -> Option<Vec<Profile>>;
+
+/// Whether two volumes are, or share, one physical disk.
+pub type OneDiskFn = dyn Fn(&[u16], &[u16]) -> bool + Send + Sync;
+/// The window's pair check of a source and a destination.
+pub type PairFn = dyn Fn(&identity::Local, &Place) -> Verdict + Send + Sync;
+/// A detached copy of this exe started with these arguments in this folder.
+pub type SpawnFn = dyn Fn(&[OsString], &Path) -> Result<crate::cli_runs::Process, String> + Send + Sync;
 
 /// What `check` asks of the machine, on its own thread: Send and Sync, the real ones in `main`,
 /// fakes in the tests.
@@ -227,6 +451,16 @@ pub struct Disk {
     pub probe: Box<dyn Fn(&Checked) -> Probe + Send + Sync>,
     /// The time a listing gets (the engine's `Timing::list`).
     pub list_limit: Duration,
+    /// The window's pair check of a source and a destination (`identity::check_pair`).
+    pub pair: Box<PairFn>,
+    /// Whether two volumes (`\\?\Volume{...}\`) are, or share, one physical disk (the same
+    /// volume, or disks in common, `identity::disks_of`): an output there is on the source's disk.
+    pub one_disk: Box<OneDiskFn>,
+}
+
+/// Two volumes are one disk: the same volume, or physical disks in common.
+pub fn one_disk(a: &[u16], b: &[u16]) -> bool {
+    same_guid(a, b) || matches!((identity::disks_of(a), identity::disks_of(b)), (Some(x), Some(y)) if x.iter().any(|d| y.contains(d)))
 }
 
 /// VibeRescue's folders, as the window's `main` decides them.
@@ -255,6 +489,15 @@ pub struct Services {
     /// Whether Windows, Program Files and the Startup folders are protected: unless the token
     /// clearly says it is not elevated.
     pub protect_system: bool,
+    /// The engine's times and sizes (`Timing::real`; the tests' clock is faster).
+    pub timing: crate::engine::Timing,
+    /// `start`: a detached copy of this exe (`cli_runs::spawn_detached`; a stand-in in tests).
+    pub spawn: Box<SpawnFn>,
+    /// Whether a process (pid, start) still runs (`cli_runs::process_alive`).
+    pub alive: Box<dyn Fn(u32, Option<i64>) -> bool + Send + Sync>,
+    /// A dev-hooks build started without VIBERESCUE_DEV_HOME: every command but help and version
+    /// is refused (`dev_home`), so live checks never touch the real profile's folders.
+    pub dev_home_required: bool,
 }
 
 impl Services {
@@ -269,6 +512,8 @@ impl Services {
             cloud_roots: Box::new(cloud_roots),
             probe: Box::new(guard::probe),
             list_limit: crate::engine::Timing::real().list,
+            pair: Box::new(identity::check_pair),
+            one_disk: Box::new(one_disk),
         };
         Services {
             disk: Arc::new(disk),
@@ -281,8 +526,44 @@ impl Services {
             write: Box::new(guard::write_output),
             elevated: guard::elevation(),
             protect_system: guard::elevation() != Some(false),
+            timing: crate::engine::Timing::real(),
+            spawn: Box::new(crate::cli_runs::spawn_detached),
+            alive: Box::new(crate::cli_runs::process_alive),
+            dev_home_required: dev_home_missing(),
         }
     }
+}
+
+/// Live checks only: a dev-hooks build started without VIBERESCUE_DEV_HOME. Never in a shipped
+/// build (always false there).
+fn dev_home_missing() -> bool {
+    #[cfg(feature = "dev-hooks")]
+    {
+        std::env::var_os("VIBERESCUE_DEV_HOME").is_none_or(|h| h.is_empty())
+    }
+    #[cfg(not(feature = "dev-hooks"))]
+    {
+        false
+    }
+}
+
+/// Live checks only (dev-hooks builds with VIBERESCUE_DEV_ANY_DISK set, never shipped): the disk
+/// checks (the same disk, the Windows volume) are lifted for these paths when every one of them
+/// lies inside the folder that holds VIBERESCUE_DEV_HOME (a scratch "disk" and destination on the
+/// one disk of a test PC). Anywhere else, and in every shipped build, they stay.
+#[allow(unused_variables)]
+pub(crate) fn dev_any_disk(paths: &[&[u16]]) -> bool {
+    #[cfg(feature = "dev-hooks")]
+    if std::env::var_os("VIBERESCUE_DEV_ANY_DISK").is_some()
+        && let Some(home) = std::env::var_os("VIBERESCUE_DEV_HOME")
+        && let Some(scratch) = PathBuf::from(home).parent().map(Path::to_path_buf)
+        && let Ok(c) = guard::check_path(&scratch, Path::new(""), &Strict)
+    {
+        use std::os::windows::ffi::OsStrExt;
+        let root: Vec<u16> = c.as_path().as_os_str().encode_wide().collect();
+        return !paths.is_empty() && root.len() > 7 && paths.iter().all(|p| identity::inside(&win::verbatim(p), &root));
+    }
+    false
 }
 
 /// No share is taken at all (F13, strict for a file app where a planted path gains nothing): no
@@ -1022,11 +1303,27 @@ pub enum Line {
     Sources { private: bool },
     Check { source: OsString, to: OsString, max: Duration, private: bool },
     Jobs { private: bool },
+    /// `run <check id>`, `resume <job>` (`check` is false), foreground, started or the copy.
+    Rescue { id: String, check: bool, opts: RunLine },
+    History { limit: usize },
+    Status(OsString),
+    Stop(String),
+    Runs(usize),
     /// help and version, which `cli_core` answers itself.
     Other,
 }
 
-/// A parsed line as VibeRescue's own: `check`'s `--to` is required.
+/// The options of `run` and `resume`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RunLine {
+    pub skip_denied: bool,
+    pub customer: Option<String>,
+    pub private: bool,
+    pub max: Duration,
+}
+
+/// A parsed line as VibeRescue's own: `check`'s `--to` is required; a run's id is a check id, a
+/// resume's a job id; `--max` is 110 s in the foreground and a day under `start`.
 pub fn line(p: &core::Parsed) -> Result<Line, Usage> {
     Ok(match p.name() {
         "sources" => Line::Sources { private: p.flag("--private") },
@@ -1037,6 +1334,26 @@ pub fn line(p: &core::Parsed) -> Result<Line, Usage> {
             };
             Line::Check { source: p.args[0].clone(), to: to.to_os_string(), max: p.duration("--max").unwrap_or(Duration::from_secs(110)), private: p.flag("--private") }
         }
+        name @ ("run" | "resume") => {
+            let check = name == "run";
+            let id = p.args[0].to_str().map(str::to_string).unwrap_or_default();
+            let fits = if check { crate::companion_run::is_check_id(&id) } else { crate::companion_run::is_job_id(&id) };
+            if !fits {
+                let (what, example) = if check { ("the check id a saved check answered (16 lower-case hex digits)", RUN.examples[0]) } else { ("a job's id as jobs lists it (12 lower-case hex digits)", RESUME.examples[0]) };
+                return Err(core::usage(&APP, Some(name), &format!("{name} takes {what}, for example: {} {example}.", APP.exe), Some(p.args[0].as_os_str())));
+            }
+            let background = p.started_by().is_some();
+            let max = p.duration("--max").unwrap_or(if background { crate::companion_run::BACKGROUND_MAX } else { Duration::from_secs(110) });
+            if !background && max.as_millis() > u128::from(crate::companion_run::FOREGROUND_MAX_MS) {
+                return Err(core::usage(&APP, Some(name), "--max in the foreground is at most 1h; start runs a rescue in the background for up to a day.", None));
+            }
+            let customer = p.text("--customer").map(|c| crate::text::clean_max(&c.to_string_lossy(), 120));
+            Line::Rescue { id, check, opts: RunLine { skip_denied: p.flag("--skip-denied"), customer, private: p.flag("--private"), max } }
+        }
+        "history" => Line::History { limit: p.number("--limit").unwrap_or(20) as usize },
+        "status" => Line::Status(p.args[0].clone()),
+        "stop" => Line::Stop(p.args[0].to_string_lossy().into_owned()),
+        "runs" => Line::Runs(p.number("--limit").unwrap_or(20) as usize),
         _ => Line::Other,
     })
 }
@@ -1080,6 +1397,13 @@ pub fn execute(args: &[OsString], s: &Services) -> (String, i32) {
     }
     // check keeps its locks and jobs reads the window's jobs, both in the jobs folder.
     let state_off_pc = !on_this_pc(&s.folders.state);
+    // No output ever lands on the source's disk (RESCUEW-N-3): judged before anything is written.
+    if !s.dev_home_required
+        && !state_off_pc
+        && let Some(refused) = output_on_source(args, s)
+    {
+        return refused;
+    }
     let world = core::World { places: &Strict, probe: &probe, write, protected, elevated: s.elevated, cwd: std::env::current_dir().unwrap_or_default() };
     let prepare = |p: &core::Parsed| {
         // Live checks only: a panic on purpose, to see the hook answer. Never in a shipped build.
@@ -1102,19 +1426,837 @@ pub fn execute(args: &[OsString], s: &Services) -> (String, i32) {
         }
         line(p)
     };
-    core::execute(&APP, args, &world, prepare, |l: Line, call: &Call| match l {
-        Line::Check { .. } | Line::Jobs { .. } if state_off_pc => Outcome::fail(Failure::refused("VibeRescue's own folder is not on this PC (this user's profile is kept on a server), so nothing was read or written there.", PROFILE_OFF_PC)),
-        Line::Sources { private } => sources(private, s, call),
-        Line::Check { source, to, max, private } => check(&source, &to, max, private, s, call),
-        Line::Jobs { private } => jobs(private, s, call),
-        // `cli_core` answers help and version itself.
-        Line::Other => Outcome { result: None, error: None },
+    // The background machinery's hooks get no services: the runs folder for them.
+    let _ = STATE_DIR.set(s.folders.state.clone());
+    core::execute(&APP, args, &world, prepare, |l: Line, call: &Call| {
+        let by = call.parsed().started_by();
+        match l {
+            // Live checks only: a dev-hooks build never touches the real profile's folders.
+            Line::Other => Outcome { result: None, error: None },
+            _ if s.dev_home_required => Outcome::fail(Failure::refused("This build is for live checks only and needs its dev home, so nothing was read or written.", "dev_home")),
+            _ if state_off_pc && !matches!(l, Line::Sources { .. }) => Outcome::fail(Failure::refused("VibeRescue's own folder is not on this PC (this user's profile is kept on a server), so nothing was read or written there.", PROFILE_OFF_PC)),
+            Line::Sources { private } => sources(private, s, call),
+            Line::Check { source, to, max, private } => {
+                crate::companion_run::prune_orphans(&s.folders.state);
+                check(&source, &to, max, private, s, call)
+            }
+            Line::Jobs { private } => {
+                crate::companion_run::prune_orphans(&s.folders.state);
+                jobs(private, s, call)
+            }
+            Line::History { limit } => {
+                crate::companion_run::prune_orphans(&s.folders.state);
+                history(limit, s, call)
+            }
+            Line::Rescue { .. } if by == Some("start") => start_cmd(&l, call, s),
+            Line::Rescue { .. } if by == Some(CHILD) => detached(&l, call, s),
+            Line::Rescue { id, check, opts } => {
+                crate::companion_run::prune_orphans(&s.folders.state);
+                foreground(&id, check, &opts, call, s)
+            }
+            Line::Status(arg) => {
+                crate::companion_run::prune_orphans(&s.folders.state);
+                status_cmd(&arg, call, s)
+            }
+            Line::Stop(id) => {
+                crate::companion_run::prune_orphans(&s.folders.state);
+                stop_cmd(&id, call, s)
+            }
+            Line::Runs(limit) => {
+                crate::companion_run::prune_orphans(&s.folders.state);
+                runs_cmd(limit, call, s)
+            }
+        }
     })
 }
 
-/// An object in the order written.
-macro_rules! obj {
-    ($($k:literal => $v:expr),* $(,)?) => { J::Obj(vec![$(($k.to_string(), J::from($v))),*]) };
+// ---------- no output on the source's disk (RESCUEW-N-3) ----------
+
+/// A drive path (`\\?\X:\...`) in GUID form (`\\?\Volume{...}\...`), from the mount manager
+/// (nothing on the disk is read); None for a drive that is no local fixed or removable disk.
+fn guid_form(units: &[u16]) -> Option<Vec<u16>> {
+    if units.len() < 7 || units[5] != u16::from(b':') {
+        return None;
+    }
+    let mut g = local_volume(units[4])?;
+    g.extend_from_slice(&units[7..]);
+    Some(g)
+}
+
+/// Where an output file would really land: its folder (as it exists now) opened as the writers
+/// open it (a junction followed), its final path in GUID form, and the file's name after it.
+fn output_place(units: &[u16]) -> Option<Vec<u16>> {
+    let parent = win::parent(units);
+    let h = win::open_meta(parent).ok()?;
+    let f = win::final_path(&h, true)?;
+    Some(win::join(&f, win::file_name(units)))
+}
+
+/// The refusal of an output file (`--out`, `--report`, start's `--out`, a background copy's run
+/// file) of any command that would land inside the source of `check` or `run`, or of any
+/// unfinished job (R-6), (by its text or where its
+/// folder really is: `inside_source`) or anywhere on the source's physical disk (`same_disk`: a
+/// rescue never writes to the failing disk), before core runs the command and before anything is
+/// written; nothing is written then, `--out` included. None: core judges the line as always.
+fn output_on_source(args: &[OsString], s: &Services) -> Option<(String, i32)> {
+    use crate::companion_run::{CHECK_CAP, CHECKS, CheckFile};
+    let p = core::parse(&APP, args).ok()?;
+    let cwd = std::env::current_dir().unwrap_or_default();
+    // The sources an output must keep off: the command's own (from the argument, the check or the
+    // job: its drive path and its GUID form), and every unfinished job's (R-6).
+    let mut sources: Vec<(Vec<u16>, Vec<u16>)> = Vec::new();
+    match p.name() {
+        "check" => {
+            if let Some(u) = guard::check_path(Path::new(&p.args[0]), &cwd, &Strict).ok().map(|c| units(&c))
+                && let Some(g) = guid_form(&u)
+            {
+                sources.push((u, g));
+            }
+        }
+        "run" => {
+            let f = p.args[0].to_str().and_then(|id| guard::own_folder(&s.folders.state, &[CHECKS], false).ok()?.read_capped(&format!("{id}.json"), CHECK_CAP).ok()).and_then(|b| serde_json::from_slice::<CheckFile>(&b).ok());
+            if let Some(u) = f.and_then(|f| win::units_unhex(&f.source.path))
+                && let Some(g) = guid_form(&u)
+            {
+                sources.push((u, g));
+            }
+        }
+        _ => {}
+    }
+    sources.extend(unfinished_sources(s));
+    if sources.is_empty() {
+        return None;
+    }
+    let shown = p.via.map_or(p.name(), |w| w.name);
+    let opts: Vec<&Opt> = p.command.options.iter().chain(p.via.map_or(&[][..], |w| w.options)).collect();
+    let has_out = opts.iter().any(|o| o.name == "--out") || (p.via.is_none() && !p.command.hidden);
+    let mut outs: Vec<(&str, OsString)> = Vec::new();
+    if has_out && let Some(v) = p.text("--out") {
+        outs.push(("--out", v.to_os_string()));
+    }
+    if opts.iter().any(|o| o.name == "--report")
+        && let Some(v) = p.text("--report")
+    {
+        outs.push(("--report", v.to_os_string()));
+    }
+    if p.via.is_some_and(|v| v.name == CHILD)
+        && let Some(f) = p.via_args.get(1)
+    {
+        outs.push(("run file", f.clone()));
+    }
+    for (option, v) in outs {
+        let Ok(c) = guard::check_path(Path::new(&v), &cwd, &Strict) else { continue };
+        let ou = units(&c);
+        let place = output_place(&ou);
+        for (src_text, src_guid) in &sources {
+            let Some(src_vol) = identity::guid_prefix(src_guid) else { continue };
+            let inside = identity::inside(&ou, src_text) || identity::inside(&ou, src_guid) || place.as_ref().is_some_and(|f| identity::inside(f, src_guid));
+            let on_disk = place.as_ref().and_then(|f| identity::guid_prefix(f)).is_some_and(|v| (s.disk.one_disk)(&v, &src_vol));
+            let state = if inside {
+                "inside_source"
+            } else if on_disk && !dev_any_disk(&[&ou, src_text]) {
+                "same_disk"
+            } else {
+                continue;
+            };
+            let sentence = if inside { "That output file would be written inside the source, and a rescue never writes to the source, so nothing was done." } else { "That output file would be written on the source's disk, and a rescue never writes to the failing disk, so nothing was done." };
+            let f = Failure::refused(sentence, state).with_path(&c.shown()).with_detail(option.to_string());
+            return Some((core::render::<()>(&APP, s.elevated, Some(shown), None, Some(&f)), 1));
+        }
+    }
+    None
+}
+
+/// The sources of the unfinished jobs saved on this PC whose volume is mounted now (R-6): each job's
+/// drive path (its volume's letter now, from the mount manager) and GUID form. A job whose volume
+/// is not mounted is skipped: that disk is not there to be written.
+fn unfinished_sources(s: &Services) -> Vec<(Vec<u16>, Vec<u16>)> {
+    let Ok(st) = guard::own_folder(&s.folders.state, &[], false) else { return Vec::new() };
+    let Ok(listing) = st.list(10_000) else { return Vec::new() };
+    let mut out = Vec::new();
+    for e in listing.entries.iter().filter(|e| e.is_plain_file()) {
+        let Some(name) = e.name.to_str().filter(|n| n.starts_with("rescue-") && n.ends_with(".json")) else { continue };
+        let Some(m) = st.read_capped(name, crate::state::META_CAP).ok().and_then(|b| serde_json::from_slice::<Meta>(&b).ok()).filter(|m| m.valid() && m.status == Status::Running) else { continue };
+        let Some(rel) = win::units_unhex(&m.source.rel) else { continue };
+        let vol = win::w(&m.source.volume_guid);
+        let Some(letter) = letter_of_volume(&vol) else { continue };
+        let guid = win::join(&vol, &rel);
+        out.push((letter.map_or_else(|| guid.clone(), |l| win::join(&win::w(&format!(r"\\?\{l}:\")), &rel)), guid));
+    }
+    out
+}
+
+/// The first drive letter a volume (`\\?\Volume{...}\`) is mounted at now, from the mount manager
+/// (nothing on the disk is read). None: no such volume mounted; Some(None): mounted, at no letter.
+fn letter_of_volume(guid: &[u16]) -> Option<Option<char>> {
+    use windows_sys::Win32::Storage::FileSystem::GetVolumePathNamesForVolumeNameW;
+    identity::guid_prefix(guid)?;
+    let z = win::z(guid);
+    let mut buf = vec![0u16; 1024];
+    let mut n = 0u32;
+    // SAFETY: a NUL-terminated volume name and a buffer of the size given.
+    if unsafe { GetVolumePathNamesForVolumeNameW(z.as_ptr(), buf.as_mut_ptr(), buf.len() as u32, &mut n) } == 0 {
+        return None;
+    }
+    Some(buf.split(|&c| c == 0).find_map(|p| (p.len() == 3 && p[1] == u16::from(b':') && p[0] < 128).then(|| (p[0] as u8 as char).to_ascii_uppercase())))
+}
+
+// ---------- run and resume in the foreground ----------
+
+/// What a rescue line asks for, as the writer takes it (the report file core checked).
+fn want_of(opts: &RunLine, call: &Call) -> crate::companion_run::Want {
+    crate::companion_run::Want { skip_denied: opts.skip_denied, report: call.file("--report").map(|f| (f.path.clone(), opts.customer.clone().unwrap_or_default())), private: opts.private, max: opts.max }
+}
+
+/// `run <check id>` / `resume <job>` in the foreground: one rescue at a time (the cap's slot held
+/// for the run), to its end or `--max`.
+fn foreground(id: &str, check: bool, opts: &RunLine, call: &Call, s: &Services) -> Outcome<J> {
+    let cfg = runs_config(&s.folders.state, s.elevated);
+    let host = RunHost { s, call };
+    let _slot = match crate::cli_runs::foreground_slot(&cfg) {
+        Ok(f) => f,
+        Err(r) => return Outcome::fail(crate::cli_runs::Host::refuse(&host, r)),
+    };
+    let want = want_of(opts, call);
+    let stop = || false;
+    let mut sink = |_: &crate::companion_run::Now| {};
+    let hooks = crate::companion_run::Hooks { stop: &stop, progress: &mut sink };
+    if check { crate::companion_run::run(s, &call.world.protected, id, &want, hooks) } else { crate::companion_run::resume(s, &call.world.protected, id, &want, hooks) }
+}
+
+// ---------- history ----------
+
+/// `history`: the pre-flights saved, newest first, with how their jobs stand.
+fn history(limit: usize, s: &Services, call: &Call) -> Outcome<J> {
+    use crate::companion_run::{CHECK_TTL_MS, Mark};
+    let (list, total, skipped) = match crate::companion_run::list_checks(&s.folders.state, limit) {
+        Ok(x) => x,
+        Err(f) => return Outcome::fail(f),
+    };
+    let now = win::now_ms();
+    let state_folder = guard::own_folder(&s.folders.state, &[], false).ok();
+    let job_status = |job: &str| -> &'static str {
+        let Some(f) = &state_folder else { return "gone" };
+        match f.read_capped(&format!("rescue-{job}.json"), crate::state::META_CAP) {
+            Ok(b) => match serde_json::from_slice::<Meta>(&b).ok().filter(|m| m.valid() && m.id == job) {
+                Some(m) => match m.status {
+                    Status::Running => "unfinished",
+                    Status::Stopped => "stopped",
+                    Status::Finished => "finished",
+                },
+                None => "unreadable",
+            },
+            Err(guard::ReadRefusal::Missing) => "gone",
+            Err(_) => "unreadable",
+        }
+    };
+    let (mut started, mut ready) = (0usize, 0usize);
+    let rows: Vec<J> = list
+        .iter()
+        .map(|(f, m)| {
+            let (state, job) = match m {
+                Mark::Started(j) => ("started", Some(j.clone())),
+                Mark::Claimed(j, _) => ("claimed", Some(j.clone())),
+                Mark::None if now.saturating_sub(f.made_ms) > CHECK_TTL_MS => ("expired", None),
+                Mark::None => ("saved", None),
+            };
+            if state == "started" {
+                started += 1;
+            }
+            if state == "saved" {
+                ready += 1;
+            }
+            let path = |hex: &str| win::units_unhex(hex).map(|u| core::lossy(&win::plain(&u)).0);
+            let mut o = obj! {
+                "id" => f.id.as_str(),
+                "made" => i64::try_from(f.made_ms).ok().and_then(core::rfc3339_ms),
+                "expires" => i64::try_from(f.made_ms + CHECK_TTL_MS).ok().and_then(core::rfc3339_ms),
+                "state" => state,
+                "kind" => f.source.kind.as_str(),
+                "source" => path(&f.source.path),
+                "destination" => path(&f.dest.path),
+            };
+            o.set("job", job.clone());
+            o.set("job_status", job.as_deref().map(job_status));
+            o
+        })
+        .collect();
+    let summary = match total {
+        0 => "No check is saved by this command line.".to_string(),
+        1 => format!("1 check is saved: {started} started a rescue, {ready} can still be run."),
+        n => format!("{n} checks are saved: {started} started a rescue, {ready} can still be run."),
+    };
+    let mut result = J::result(summary, vec![]);
+    core::put_list(&mut result, call.parsed(), "checks", rows);
+    result.set("checks_total", total);
+    result.set("skipped", skipped);
+    Outcome::ok(result)
+}
+
+// ---------- background runs: start run|resume, status, stop, runs ----------
+
+/// The jobs folder, set once by `execute` (the hooks get no services).
+static STATE_DIR: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+
+/// The run module's view of VibeRescue: its word, its runs folder (`<jobs folder>\runs`), ONE live
+/// rescue at a time (a failing disk), a read cap above its biggest run file (counts and one
+/// relative path), its own states (`paused`: the engine paused for a disk and the run ended,
+/// `interrupted`: a run whose copy died; both kept: the job waits for resume), and whether the
+/// companion is elevated (or cannot tell).
+fn runs_config(state_dir: &Path, elevated: Option<bool>) -> crate::cli_runs::Config {
+    let mut c = crate::cli_runs::Config::new(APP.name, state_dir.join("runs"), CHILD);
+    c.cap = 1;
+    c.read_cap = RUN_FILE_CAP;
+    c.states = &["paused", "interrupted"];
+    c.kept = &["paused", "interrupted"];
+    c.elevated = elevated != Some(false);
+    c
+}
+
+/// The most a run file holds: the envelope, counts, a label and one relative path of at most
+/// `CURRENT_CAP` characters (each up to 6 bytes JSON-escaped): far below this.
+const RUN_FILE_CAP: u64 = 1 << 20;
+/// How often a running copy rewrites its run file for progress, and its heartbeat.
+const RUN_SAVE_MS: u64 = 1000;
+const RUN_BEAT_MS: u64 = 4000;
+/// How often the copy looks for a stop request.
+const STOP_LOOK_MS: u64 = 100;
+/// Error codes a rebuilt run file may carry.
+const RUN_ERRORS: [&str; 8] = ["partial", "io", "changed", "refused", "busy", "not_found", "usage", "internal"];
+
+/// VibeRescue's sentence for a refusal of the run module, by its state word.
+fn run_refusal_message(state: &str) -> Option<&'static str> {
+    Some(match state {
+        "cap" => "A rescue is going on already; VibeRescue runs one at a time (error.items names it).",
+        "running" => "That background run is still going on.",
+        "gone" => "That background run's process has ended without finishing its run file.",
+        "not_run_file" => "That is not a VibeRescue run file.",
+        "link" => "VibeRescue's runs folder leads elsewhere through a link, which background runs never follow.",
+        "not_prepared" => "The background run takes over only a run file that start prepared.",
+        "slot_broken" => "A slot file in VibeRescue's runs folder is not one it made, so nothing was started.",
+        "lock_broken" => "The background run's lock file is not one VibeRescue made, so nothing was done.",
+        "not_begun" => "The background run did not begin in time.",
+        "ended_at_start" => "The background run ended before it began.",
+        "place_refused" => "The background run's file may not go there, so nothing was started.",
+        "live_run" => "That run file belongs to a background run that is still going on.",
+        _ => return None,
+    })
+}
+
+/// What the run module needs from VibeRescue: its error, the input reader for a run file, the
+/// output rule for the file a copy writes, waits, the copy itself.
+struct RunHost<'a, 'c> {
+    s: &'a Services,
+    call: &'a Call<'c>,
+}
+
+impl crate::cli_runs::Host for RunHost<'_, '_> {
+    type Err = Failure;
+    fn refuse(&self, r: crate::cli_runs::Refusal) -> Failure {
+        let message = r.state.as_deref().and_then(run_refusal_message).unwrap_or(r.message);
+        let mut f = Failure::new(r.code, message);
+        f.state = r.state.as_deref().and_then(|s| core::declared_state(&APP, s));
+        if let Some(p) = r.path {
+            f = f.with_path(&p);
+        }
+        f.items = r.items.into_iter().map(J::from).collect();
+        f.detail = r.detail;
+        f
+    }
+    fn read(&self, path: &Path, cap: u64, _what: &'static str) -> Result<Vec<u8>, Failure> {
+        self.call.read_input("run", path.as_os_str(), cap)
+    }
+    fn check_output(&self, path: &Path) -> Result<(), Failure> {
+        let cfg = runs_config(&self.s.folders.state, self.s.elevated);
+        let in_runs = path.parent() == Some(cfg.dir.as_path()) && path.file_name().and_then(|n| n.to_str()).and_then(|n| n.strip_suffix(".json")).is_some_and(crate::cli_runs::is_id);
+        if in_runs {
+            return Ok(());
+        }
+        let refuse = |r: guard::Refusal| Failure::refused("The background run's file may not go there.", r.word()).with_path(path);
+        let c = guard::check_path(path, &self.call.world.cwd, &Strict).map_err(refuse)?;
+        guard::check_output(&c, &[".json"], true, &self.call.world.protected, &*self.s.disk.probe).map_err(refuse)
+    }
+    fn pause(&self, ms: u64) {
+        std::thread::sleep(Duration::from_millis(ms));
+    }
+    fn spawn(&self, args: &[OsString], dir: &Path) -> Result<crate::cli_runs::Process, String> {
+        (self.s.spawn)(args, dir)
+    }
+    fn alive(&self, pid: u32, started: Option<i64>) -> bool {
+        (self.s.alive)(pid, started)
+    }
+}
+
+/// What a background run's file says: written by the copy (`run_doc`), rebuilt from typed,
+/// re-validated fields by `status` and `runs` (`rebuild_run`), never reprinted.
+#[derive(Clone, Debug, PartialEq)]
+struct RunNow {
+    id: String,
+    pid: Option<u32>,
+    pid_started: Option<i64>,
+    command: &'static str,
+    check: Option<String>,
+    job: Option<String>,
+    state: &'static str,
+    progress: crate::companion_run::Now,
+    /// At the end: the rescue's state and pause reason.
+    end: Option<(&'static str, Option<&'static str>)>,
+    error: Option<(&'static str, Option<&'static str>)>,
+    ended: bool,
+}
+
+fn run_error_message(code: &str) -> &'static str {
+    match code {
+        "partial" => "The rescue did part of its work and its job is kept unfinished (end says why); resume carries on.",
+        "io" => "The rescue could not be carried out.",
+        "changed" => "The source or the destination is not what the check judged, so nothing was done.",
+        "refused" => "The rescue was refused (error.state says why).",
+        "busy" => "Another VibeRescue was working on the same disk or job.",
+        "not_found" => "The check or job was not found.",
+        "internal" => INTERNAL,
+        _ => "The run did not finish.",
+    }
+}
+
+/// A run's summary, from its numbers only: a run that stopped, paused, was settled or failed says
+/// so first.
+fn run_summary(r: &RunNow) -> String {
+    let p = &r.progress;
+    let files = format!("{} of {} files saved ({} of {})", crate::fmt::count(p.done), crate::fmt::count(p.files), crate::fmt::bytes(p.bytes_done), crate::fmt::bytes(p.bytes_total));
+    let job = r.job.as_deref().unwrap_or("(not made yet)");
+    match r.state {
+        "waiting" => "The background rescue is starting.".into(),
+        "running" => format!("The background rescue {job} is going on: {files} so far."),
+        "done" => format!("The background rescue {job} finished: {files}, {} not copied.", crate::fmt::count(p.not_copied)),
+        "stopped" => format!("The background rescue {job} was stopped after {files}; the job is kept: resume carries on."),
+        "paused" => format!("The background rescue {job} paused for a disk after {files} and ended; the job is kept: resume carries on."),
+        "interrupted" => format!("The background rescue {job} ended from outside after at least {files}; the job is kept: resume carries on."),
+        _ => format!("The background rescue {job} failed; error says why."),
+    }
+}
+
+fn now_j(p: &crate::companion_run::Now) -> J {
+    obj! {
+        "label" => p.label.clone(),
+        "pass" => u64::from(p.pass),
+        "tier" => u64::from(p.tier),
+        "walking" => p.walking,
+        "files" => p.files,
+        "done" => p.done,
+        "partly" => p.partly,
+        "deferred" => p.deferred,
+        "not_copied" => p.not_copied,
+        "needs_admin" => p.needs_admin,
+        "bytes_total" => p.bytes_total,
+        "bytes_done" => p.bytes_done,
+        "bytes_written" => p.bytes_written,
+        "health" => p.health,
+        "current" => p.current.clone(),
+    }
+}
+
+fn run_obj(r: &RunNow, file: Option<&Path>) -> J {
+    let mut o = obj! { "id" => r.id.as_str() };
+    if let Some(f) = file {
+        o.set("file", core::lossy_os(f.as_os_str()).0);
+    }
+    o.set("pid", r.pid);
+    o.set("pid_started", r.pid_started.map_or(J::Null, J::Int));
+    o.set("command", r.command);
+    o.set("check", r.check.clone());
+    o.set("job", r.job.clone());
+    o
+}
+
+fn run_doc(r: &RunNow) -> Vec<u8> {
+    let end = r.end.map_or(J::Null, |(s, p)| obj! { "state" => s, "pause_reason" => p });
+    let result = J::result(run_summary(r), vec![("state", J::from(r.state)), ("run", run_obj(r, None)), ("progress", now_j(&r.progress)), ("end", end)]);
+    let error = r.error.map(|(code, state)| Failure { state, ..Failure::new(code, run_error_message(code)) });
+    core::render(&APP, guard::elevation(), Some("start"), Some(&result), error.as_ref()).into_bytes()
+}
+
+/// A text the run file may hold as a label or `current`: no control character, at most `cap`
+/// characters (what the copy writes).
+fn text_ok(s: &str, cap: usize) -> bool {
+    s.chars().count() <= cap && !s.chars().any(|c| c < ' ')
+}
+
+fn rebuild_run(v: &serde_json::Value, cfg: &crate::cli_runs::Config) -> Option<RunNow> {
+    use crate::companion_run::{CURRENT_CAP, Now, is_check_id, is_job_id};
+    let r = v.get("result")?;
+    let state = cfg.state(r.get("state")?.as_str()?)?.word();
+    let run = r.get("run")?;
+    let id = run.get("id")?.as_str().filter(|s| crate::cli_runs::is_id(s))?.to_string();
+    let pid = run.get("pid").and_then(|p| p.as_u64()).and_then(|p| u32::try_from(p).ok());
+    let pid_started = run.get("pid_started").and_then(|p| p.as_i64());
+    let command = ["run", "resume"].into_iter().find(|c| run.get("command").and_then(|x| x.as_str()) == Some(*c))?;
+    let opt_id = |k: &str, ok: fn(&str) -> bool| -> Option<Option<String>> {
+        match run.get(k) {
+            None | Some(serde_json::Value::Null) => Some(None),
+            Some(x) => Some(Some(x.as_str().filter(|s| ok(s))?.to_string())),
+        }
+    };
+    let check = opt_id("check", is_check_id)?;
+    let job = opt_id("job", is_job_id)?;
+    let p = r.get("progress")?;
+    let n = |k: &str| p.get(k).and_then(|x| x.as_u64());
+    let text = |k: &str, cap: usize| -> Option<Option<String>> {
+        match p.get(k) {
+            None | Some(serde_json::Value::Null) => Some(None),
+            Some(x) => Some(Some(x.as_str().filter(|s| text_ok(s, cap))?.to_string())),
+        }
+    };
+    let health = match p.get("health") {
+        None | Some(serde_json::Value::Null) => None,
+        Some(h) => Some(HEALTH_VALUES.iter().copied().find(|w| h.as_str() == Some(*w))?),
+    };
+    let progress = Now {
+        job: job.clone(),
+        label: text("label", 120)?,
+        pass: u8::try_from(n("pass")?).ok()?,
+        tier: u8::try_from(n("tier")?).ok()?,
+        walking: p.get("walking")?.as_bool()?,
+        files: n("files")?,
+        done: n("done")?,
+        partly: n("partly")?,
+        deferred: n("deferred")?,
+        not_copied: n("not_copied")?,
+        needs_admin: n("needs_admin")?,
+        bytes_total: n("bytes_total")?,
+        bytes_done: n("bytes_done")?,
+        bytes_written: n("bytes_written")?,
+        health,
+        current: text("current", CURRENT_CAP)?,
+    };
+    let end = match r.get("end") {
+        None | Some(serde_json::Value::Null) => None,
+        Some(e) => {
+            let s = RUN_STATE_VALUES.iter().copied().find(|w| e.get("state").and_then(|x| x.as_str()) == Some(*w))?;
+            let pr = match e.get("pause_reason") {
+                None | Some(serde_json::Value::Null) => None,
+                Some(x) => Some(PAUSE_VALUES.iter().copied().find(|w| x.as_str() == Some(*w))?),
+            };
+            Some((s, pr))
+        }
+    };
+    let error = match v.get("error") {
+        None => None,
+        Some(e) => {
+            let code = RUN_ERRORS.into_iter().find(|c| e.get("code").and_then(|x| x.as_str()) == Some(*c))?;
+            let state = e.get("state").and_then(|s| s.as_str()).filter(|s| crate::cli_runs::word_ok(s)).and_then(|s| core::declared_state(&APP, s));
+            Some((code, state))
+        }
+    };
+    Some(RunNow { id, pid, pid_started, command, check, job, state, progress, end, error, ended: false })
+}
+
+/// The panic hook's last step (`App.on_panic`): a background run's file says failed, never running
+/// for ever.
+fn panic_marks_run(_at: Option<&str>) {
+    if crate::cli_runs::live().is_some()
+        && let Some(doc) = PANIC_DOC.lock().ok().and_then(|g| g.clone())
+    {
+        crate::cli_runs::panic_mark(&doc);
+    }
+}
+
+/// Core refused the background copy's line before its body ran (`App.on_refused`): the `start`
+/// waiting for it hears so.
+fn copy_refused(args: &[OsString], f: &Failure, _doc: &str) {
+    let Some(dir) = STATE_DIR.get() else { return };
+    let Some(c) = args.get(1..).and_then(crate::cli_runs::child) else { return };
+    let mut r = crate::cli_runs::Refusal::new(f.code, "The background run did not begin.");
+    if let Some(s) = f.state {
+        r = r.state(s);
+    }
+    crate::cli_runs::refuse_start(&runs_config(dir, guard::elevation()), &c.id, &r);
+}
+
+static PANIC_DOC: std::sync::Mutex<Option<Vec<u8>>> = std::sync::Mutex::new(None);
+
+fn run_save(file: &Path, r: &RunNow) {
+    let _ = crate::cli_runs::save(file, &run_doc(r));
+    let failed = RunNow { state: "failed", error: Some(("internal", None)), progress: crate::companion_run::Now { current: None, ..r.progress.clone() }, ..r.clone() };
+    if let Ok(mut g) = PANIC_DOC.lock() {
+        *g = Some(run_doc(&failed));
+    }
+}
+
+fn lock_run(m: &std::sync::Mutex<RunNow>) -> std::sync::MutexGuard<'_, RunNow> {
+    m.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// `start run <check id>` / `start resume <job>`: a detached copy started (`cli_runs::start`) with
+/// the command's own line; the copy judges everything before anything is made. Answers at once.
+fn start_cmd(l: &Line, call: &Call, s: &Services) -> Outcome<J> {
+    let Line::Rescue { id, check, .. } = l else { return Outcome::fail(Failure::new("internal", INTERNAL)) };
+    let command = if *check { "run" } else { "resume" };
+    let cfg = runs_config(&s.folders.state, s.elevated);
+    let host = RunHost { s, call };
+    let place = call.file("--out").map(|f| f.path.as_path().to_path_buf());
+    let (check_id, job_id) = if *check { (Some(id.clone()), None) } else { (None, Some(id.clone())) };
+    let first = |rid: &str, _: &Path| run_doc(&RunNow { id: rid.into(), pid: None, pid_started: None, command, check: check_id.clone(), job: job_id.clone(), state: "waiting", progress: crate::companion_run::Now::default(), end: None, error: None, ended: false });
+    let line = core::command_line(call.parsed(), &call.world.cwd);
+    let args = |_: &str, _: &Path| line.clone();
+    let stamp = run_stamp();
+    match crate::cli_runs::start(&cfg, &host, crate::cli_runs::Detach { place: place.as_deref().map(|f| (f, call.overwrite)), stamp, first: &first, args: &args }) {
+        Ok(st) => {
+            let mut run = obj! { "id" => st.id.as_str(), "file" => core::lossy_os(st.file.as_os_str()).0 };
+            run.set("pid", st.pid);
+            run.set("pid_started", st.pid_started.map_or(J::Null, J::Int));
+            run.set("command", command);
+            Outcome::ok(J::result(format!("A background {command} has started as run {}.", st.id), vec![("run", run)]))
+        }
+        Err(f) => Outcome::fail(f),
+    }
+}
+
+/// The run id's stamp (`YYYYMMDD-HHMMSS`, local time).
+fn run_stamp() -> String {
+    // SAFETY: a plain struct filled by the call.
+    let t = unsafe {
+        let mut t: windows_sys::Win32::Foundation::SYSTEMTIME = std::mem::zeroed();
+        windows_sys::Win32::System::SystemInformation::GetLocalTime(&mut t);
+        t
+    };
+    format!("{:04}{:02}{:02}-{:02}{:02}{:02}", t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute, t.wSecond)
+}
+
+/// The background copy: `_detached <id> <file> run <check id> ...` or `... resume <job> ...`. It
+/// takes over only the file `start` prepared and holds the one slot and the run's lock, then runs
+/// the rescue with progress in its run file, a heartbeat, and a stop looked for between the
+/// engine's events: a stop ends it as the window's close does, the job kept unfinished. Its stdout
+/// is nobody's: the run file is its answer.
+fn detached(l: &Line, call: &Call, s: &Services) -> Outcome<J> {
+    let Line::Rescue { id: what, check, opts } = l else { return Outcome::fail(Failure::new("internal", INTERNAL)) };
+    let p = call.parsed();
+    let bad = || Outcome::fail(core::usage(&APP, None, "The background run was started with arguments it cannot read.", None).into());
+    let Some(id) = p.via_args.first().and_then(|x| x.to_str()).filter(|x| crate::cli_runs::is_id(x)).map(String::from) else { return bad() };
+    let Some(file) = p.via_args.get(1).map(PathBuf::from) else { return bad() };
+    let cfg = runs_config(&s.folders.state, s.elevated);
+    let c = crate::cli_runs::Child { id: id.clone(), file: file.clone(), command: p.name().to_string(), rest: p.args.clone() };
+    let host = RunHost { s, call };
+    let taken = match crate::cli_runs::take_over(&cfg, &host, &c, false) {
+        Ok(t) => t,
+        Err(f) => return Outcome::fail(f),
+    };
+    let command = if *check { "run" } else { "resume" };
+    let now = Arc::new(Mutex::new(RunNow {
+        id: id.clone(),
+        // SAFETY: a plain query of this process's id.
+        pid: Some(unsafe { windows_sys::Win32::System::Threading::GetCurrentProcessId() }),
+        pid_started: crate::cli_runs::own_start(),
+        command,
+        check: check.then(|| what.clone()),
+        job: (!check).then(|| what.clone()),
+        state: "running",
+        progress: crate::companion_run::Now::default(),
+        end: None,
+        error: None,
+        ended: false,
+    }));
+    run_save(&file, &lock_run(&now));
+    let beat = {
+        let (now, file) = (now.clone(), file.clone());
+        std::thread::spawn(move || {
+            let mut slept = 0;
+            loop {
+                std::thread::sleep(Duration::from_millis(STOP_LOOK_MS));
+                slept += STOP_LOOK_MS;
+                if Arc::strong_count(&now) == 1 {
+                    return;
+                }
+                let g = now.lock().unwrap_or_else(|e| e.into_inner());
+                if g.ended {
+                    return;
+                }
+                if slept >= RUN_BEAT_MS {
+                    slept = 0;
+                    run_save(&file, &g);
+                }
+            }
+        })
+    };
+    let last_look = std::cell::Cell::new(Instant::now());
+    let stop_seen = std::cell::Cell::new(false);
+    let stop = || {
+        if stop_seen.get() {
+            return true;
+        }
+        if last_look.get().elapsed() >= Duration::from_millis(STOP_LOOK_MS) {
+            last_look.set(Instant::now());
+            if crate::cli_runs::pending(&cfg, &id, "stop") {
+                stop_seen.set(true);
+            }
+        }
+        stop_seen.get()
+    };
+    let mut last_save = Instant::now().checked_sub(Duration::from_millis(RUN_SAVE_MS)).unwrap_or_else(Instant::now);
+    let mut progress = |pr: &crate::companion_run::Now| {
+        let mut g = lock_run(&now);
+        g.progress = pr.clone();
+        if g.job.is_none() {
+            g.job = pr.job.clone();
+        }
+        if last_save.elapsed() >= Duration::from_millis(RUN_SAVE_MS) {
+            last_save = Instant::now();
+            run_save(&file, &g);
+        }
+    };
+    let want = want_of(opts, call);
+    let hooks = crate::companion_run::Hooks { stop: &stop, progress: &mut progress };
+    let out = if *check { crate::companion_run::run(s, &call.world.protected, what, &want, hooks) } else { crate::companion_run::resume(s, &call.world.protected, what, &want, hooks) };
+    // The end: the rescue's state and totals into the run file, its last save.
+    let rstate = out.result.as_ref().and_then(|r| r.get("state")).and_then(J::as_str).and_then(|w| RUN_STATE_VALUES.iter().copied().find(|x| *x == w));
+    let reason = out.result.as_ref().and_then(|r| r.get("pause_reason")).and_then(J::as_str).and_then(|w| PAUSE_VALUES.iter().copied().find(|x| *x == w));
+    let job = out.result.as_ref().and_then(|r| r.get("job")).and_then(|j| j.get("id")).and_then(J::as_str).map(str::to_string);
+    let totals = out.result.as_ref().and_then(|r| r.get("totals")).cloned();
+    let error = out.error.as_ref().map(|e| (RUN_ERRORS.into_iter().find(|c| *c == e.code).unwrap_or("io"), e.state));
+    let state = match rstate {
+        Some("finished") => crate::cli_runs::RunState::Done,
+        Some("stopped") if stop_seen.get() => crate::cli_runs::RunState::Stopped,
+        Some("stopped") => crate::cli_runs::RunState::Stopped,
+        Some("paused") => crate::cli_runs::RunState::Other("paused"),
+        _ => crate::cli_runs::RunState::Failed,
+    };
+    {
+        let mut g = lock_run(&now);
+        if let Some(j) = job {
+            g.job = Some(j);
+        }
+        if let Some(t) = totals {
+            let n = |k: &str| match t.get(k) {
+                Some(J::Uint(n)) => *n,
+                Some(J::Int(n)) => u64::try_from(*n).unwrap_or(0),
+                _ => 0,
+            };
+            g.progress.files = n("files");
+            g.progress.done = n("done");
+            g.progress.partly = n("partly");
+            g.progress.deferred = n("deferred");
+            g.progress.not_copied = n("not_copied");
+            g.progress.needs_admin = n("needs_admin");
+            g.progress.bytes_total = n("bytes_total");
+            g.progress.bytes_done = n("bytes_done");
+            g.progress.bytes_written = n("bytes_written");
+        }
+        g.progress.current = None;
+        g.end = rstate.map(|w| (w, reason));
+        g.error = error;
+        g.state = state.word();
+        g.ended = true;
+        run_save(&file, &g);
+    }
+    crate::cli_runs::finish(&cfg, &id, state);
+    let _ = beat.join();
+    drop(taken);
+    out
+}
+
+/// A dead copy's run settled (F22, `cli_runs::settle`): the file rewritten `interrupted`; the job
+/// waits unfinished (resume carries on).
+fn settle_dead(cfg: &crate::cli_runs::Config, host: &RunHost, id: &str) -> Option<crate::cli_runs::Settle> {
+    let rewrite = |rf: &crate::cli_runs::RunFile| -> crate::cli_runs::Settled {
+        let mut r = rebuild_run(&rf.doc, cfg).filter(|r| r.id == id)?;
+        r.state = "interrupted";
+        r.progress.current = None;
+        r.error = Some(("partial", Some("interrupted")));
+        Some((crate::cli_runs::RunState::Other("interrupted"), run_doc(&r)))
+    };
+    crate::cli_runs::settle(cfg, host, id, &rewrite).ok()
+}
+
+/// `status <run id or file>`: the run file rebuilt from typed fields, its summary made again from
+/// its numbers. A going run whose copy is gone is settled first.
+fn status_cmd(arg: &OsStr, call: &Call, s: &Services) -> Outcome<J> {
+    let cfg = runs_config(&s.folders.state, s.elevated);
+    let host = RunHost { s, call };
+    #[allow(clippy::result_large_err)] // core's Failure, handed straight on
+    let r = (|| -> Result<J, Failure> {
+        let mut st = crate::cli_runs::status(&cfg, &host, arg)?;
+        let mut settled = false;
+        if st.stale()
+            && st.run.pid.is_some()
+            && let crate::cli_runs::Source::Id(id) = &st.source
+            && matches!(settle_dead(&cfg, &host, id), Some(crate::cli_runs::Settle::Rewritten(_)))
+        {
+            settled = true;
+            st = crate::cli_runs::status(&cfg, &host, arg)?;
+        }
+        let r = rebuild_run(&st.run.doc, &cfg).ok_or_else(|| Failure::refused("That is not a VibeRescue run file.", "not_run_file").with_path(&st.file))?;
+        let mut v = vec![
+            ("state", J::from(r.state)),
+            ("stale", J::Bool(st.stale())),
+            ("quiet_ms", J::from(st.run.quiet_ms())),
+            ("settled", J::Bool(settled)),
+            ("run", run_obj(&r, Some(&st.file))),
+            // A copy that is gone shows no file of the customer's (RESCUEW-N-10).
+            ("progress", now_j(&crate::companion_run::Now { current: if st.stale() { None } else { r.progress.current.clone() }, ..r.progress.clone() })),
+            ("end", r.end.map_or(J::Null, |(s, p)| obj! { "state" => s, "pause_reason" => p })),
+        ];
+        if let Some((code, state)) = r.error {
+            v.push(("error", obj! { "code" => code, "message" => run_error_message(code), "state" => state }));
+        }
+        if st.source == crate::cli_runs::Source::File {
+            v.push(("source", J::from("file")));
+        }
+        Ok(J::result(run_summary(&r), v))
+    })();
+    match r {
+        Ok(j) => Outcome::ok(j),
+        Err(f) => Outcome::fail(f),
+    }
+}
+
+/// `stop <run id>`: the run asked to stop (worked from the id alone); one that has ended answers its
+/// state. One that does not answer within 10 seconds is left running (busy, not_finished).
+fn stop_cmd(id: &str, call: &Call, s: &Services) -> Outcome<J> {
+    let cfg = runs_config(&s.folders.state, s.elevated);
+    let host = RunHost { s, call };
+    let state = match crate::cli_runs::stop(&cfg, &host, id) {
+        Ok(crate::cli_runs::Asked::Answer(st)) => st,
+        Ok(crate::cli_runs::Asked::Ended(st)) => st.word().to_string(),
+        Ok(crate::cli_runs::Asked::NoAnswer { .. }) => return Outcome::fail(Failure::new("busy", "The run was asked to stop and has not answered within 10 seconds (a read Windows still waits on); it stops when that read ends.").with_state("not_finished")),
+        Err(f) if f.state == Some("gone") => match settle_dead(&cfg, &host, id) {
+            Some(crate::cli_runs::Settle::Rewritten(st) | crate::cli_runs::Settle::Ended(st)) => st.word().to_string(),
+            _ => return Outcome::fail(f),
+        },
+        Err(f) => return Outcome::fail(f),
+    };
+    let job = crate::cli_runs::status(&cfg, &host, OsStr::new(id)).ok().and_then(|st| rebuild_run(&st.run.doc, &cfg)).and_then(|r| r.job);
+    let summary = format!("The background rescue run ended {state}; its job is kept for resume unless it finished.");
+    Outcome::ok(J::result(summary, vec![("id", J::from(id)), ("state", J::from(state.as_str())), ("job", J::from(job))]))
+}
+
+/// `runs`: the run files in the runs folder, newest first, each rebuilt; a going run whose copy is
+/// gone is settled as it is listed. A runs folder that cannot be held as itself is refused.
+fn runs_cmd(limit: usize, call: &Call, s: &Services) -> Outcome<J> {
+    let cfg = runs_config(&s.folders.state, s.elevated);
+    let host = RunHost { s, call };
+    let listing = crate::cli_runs::list_checked(&cfg, &host, limit, |id, file, run, held| {
+        let rewritten = run.stale(held) && run.pid.is_some() && matches!(settle_dead(&cfg, &host, id), Some(crate::cli_runs::Settle::Rewritten(_)));
+        let run = if rewritten { crate::cli_runs::read_run(&cfg, &host, file).ok()? } else { run };
+        let stale = run.stale(crate::cli_runs::held(&cfg, id));
+        let r = rebuild_run(&run.doc, &cfg).filter(|r| r.id == id)?;
+        Some(obj! {
+            "id" => id,
+            "file" => core::lossy_os(file.as_os_str()).0,
+            "state" => r.state,
+            "stale" => stale,
+            "quiet_ms" => run.quiet_ms(),
+            "command" => r.command,
+            "job" => r.job.clone(),
+            "progress" => obj! { "files" => r.progress.files, "done" => r.progress.done, "not_copied" => r.progress.not_copied, "bytes_done" => r.progress.bytes_done, "bytes_total" => r.progress.bytes_total },
+            "summary" => run_summary(&r),
+        })
+    });
+    match listing {
+        Ok(l) => {
+            let going = l.rows.iter().filter(|r| matches!(r.get("state").and_then(J::as_str), Some("waiting" | "running")) && r.get("stale") == Some(&J::Bool(false))).count();
+            Outcome::ok(core::runs_result(&APP, l.total, l.skipped, going, l.more, l.rows))
+        }
+        Err(f) => Outcome::fail(f),
+    }
 }
 
 /// Outside text as a value: cleaned of invisible characters and cut (`clean_max`); None for none.
@@ -1130,7 +2272,7 @@ fn path_value(units: &[u16]) -> (J, bool) {
 }
 
 /// The volume that holds the Windows this PC runs: same GUID, case-blind.
-fn same_guid(a: &[u16], b: &[u16]) -> bool {
+pub(crate) fn same_guid(a: &[u16], b: &[u16]) -> bool {
     win::lossy(a).trim_end_matches('\\').eq_ignore_ascii_case(win::lossy(b).trim_end_matches('\\'))
 }
 
@@ -1309,6 +2451,10 @@ pub(crate) struct Gathered {
     pub size: Option<Size>,
     /// The time limit came before the check was done.
     pub cut: bool,
+    /// The source's path as walked (the stored names), for the pre-flight.
+    pub src_walked: Option<Vec<u16>>,
+    /// The destination's path as walked and its identity, for the pre-flight.
+    pub dest_walked: Option<(Vec<u16>, win::Ident)>,
 }
 
 impl Gathered {
@@ -1354,7 +2500,62 @@ fn check(source: &OsStr, to: &OsStr, max: Duration, private: bool, s: &Services,
     }
     let g = shared.lock().unwrap_or_else(|e| e.into_inner()).clone();
     let cut = g.stop.is_none() && (g.cut || !finished);
-    answer(&g, &src, &dst, private, started.elapsed(), max, cut, (source, to))
+    let mut out = answer(&g, &src, &dst, private, started.elapsed(), max, cut, (source, to));
+    if let Some(J::Obj(fields)) = out.result.as_mut() {
+        let ok = fields.iter().any(|(k, v)| k == "verdict" && v.as_str() == Some("ok"));
+        let (mut id, mut expires, mut not_saved) = (J::Null, J::Null, J::Null);
+        if ok {
+            match pre_flight(&g, &s.pc) {
+                Some(f) => {
+                    let made = f.made_ms;
+                    match crate::companion_run::save_check(&s.folders.state, f) {
+                        Ok(i) => {
+                            if let Some((_, J::Str(sum))) = fields.iter_mut().find(|(k, _)| k == "summary") {
+                                sum.push_str(&format!(" Saved as check {i}: run {i} starts this rescue (for a day)."));
+                            }
+                            id = J::from(i);
+                            expires = J::from(i64::try_from(made + crate::companion_run::CHECK_TTL_MS).ok().and_then(core::rfc3339_ms));
+                        }
+                        Err(w) => not_saved = J::from(w),
+                    }
+                }
+                None => not_saved = J::from("incomplete"),
+            }
+        }
+        let at = fields.len().min(1);
+        fields.insert(at, ("not_saved".to_string(), not_saved));
+        fields.insert(at, ("expires".to_string(), expires));
+        fields.insert(at, ("check_id".to_string(), id));
+    }
+    out
+}
+
+/// The pre-flight of a check whose verdict is ok: the walked source with its identity and kind,
+/// the walked destination with its identity, the size counted. None when a part is missing.
+fn pre_flight(g: &Gathered, pc: &str) -> Option<crate::companion_run::CheckFile> {
+    use crate::companion_run::{CHECK_FORMAT, CheckDest, CheckFile, CheckSize, CheckSource};
+    let f = g.facts.as_ref()?;
+    let src = g.src_walked.as_ref()?;
+    let (dst, dst_id) = g.dest_walked.as_ref()?;
+    if !f.local.ident.known() || !dst_id.known() || pc.is_empty() {
+        return None;
+    }
+    let mut total = TierSize::default();
+    if let Some(z) = &g.size {
+        for x in &z.tiers {
+            total.add(x);
+        }
+    }
+    let complete = g.size.as_ref().is_some_and(|z| z.state == "counted");
+    Some(CheckFile {
+        format: CHECK_FORMAT,
+        id: String::new(),
+        made_ms: win::now_ms(),
+        pc: pc.to_string(),
+        source: CheckSource { path: win::units_hex(src), kind: crate::companion_run::kind_word(g.kind?).to_string(), serial: f.local.ident.serial, root_id: win::hex(&f.local.ident.id) },
+        dest: CheckDest { path: win::units_hex(dst), serial: dst_id.serial, id: win::hex(&dst_id.id) },
+        size: CheckSize { complete, copy_bytes: total.copy_bytes, files: total.files, denied_folders: total.denied_folders },
+    })
 }
 
 /// Put a step of `gather` into the shared answer.
@@ -1401,7 +2602,7 @@ pub fn take_locks(dir: &Path, names: &[String]) -> Result<DiskLock, Failure> {
     for n in names {
         match folder.lock(n) {
             Ok(l) => files.push(l),
-            Err(guard::AtError::Busy) => return Err(Failure::new("busy", "Another VibeRescue command line is checking this disk right now, so it was not read twice.").with_state("checking")),
+            Err(guard::AtError::Busy) => return Err(Failure::new("busy", "Another VibeRescue command line is checking or rescuing this disk right now, so it was not read twice.").with_state("checking")),
             Err(guard::AtError::Io(e)) => return Err(failed(&core::os_words(&e))),
             Err(e) => return Err(failed(e.word())),
         }
@@ -1410,13 +2611,13 @@ pub fn take_locks(dir: &Path, names: &[String]) -> Result<DiskLock, Failure> {
 }
 
 /// A checked path's UTF-16 units, exactly (`\\?\X:\...`): what the engine is handed.
-fn units(c: &Checked) -> Vec<u16> {
+pub(crate) fn units(c: &Checked) -> Vec<u16> {
     use std::os::windows::ffi::OsStrExt;
     c.as_path().as_os_str().encode_wide().collect()
 }
 
 /// The drive letter of a checked drive path (`\\?\X:\...`).
-fn letter_of(c: &Checked) -> Option<char> {
+pub(crate) fn letter_of(c: &Checked) -> Option<char> {
     let u = units(c);
     (u.len() >= 6 && u[5] == u16::from(b':')).then(|| char::from_u32(u32::from(u[4])).map(|c| c.to_ascii_uppercase())).flatten()
 }
@@ -1425,7 +2626,7 @@ fn letter_of(c: &Checked) -> Option<char> {
 /// there: a network drive (by its type), a drive that did not answer, any other drive (optical,
 /// RAM disk, subst, none).
 #[allow(clippy::result_large_err)]
-fn listed(vols: &[Vol], letter: Option<char>, drive_type: &dyn Fn(char) -> u32, label: &str, shown: &Path) -> Result<Vol, Failure> {
+pub(crate) fn listed(vols: &[Vol], letter: Option<char>, drive_type: &dyn Fn(char) -> u32, label: &str, shown: &Path) -> Result<Vol, Failure> {
     let refusal = |sentence: &str, state: &'static str| Failure::refused(sentence.replace("{}", label), state).with_path(shown);
     let Some(l) = letter else { return Err(refusal("The {} path is not on a drive letter VibeRescue lists, so nothing was read.", "not_local")) };
     match vols.iter().find(|v| v.letter == l) {
@@ -1450,7 +2651,7 @@ pub(crate) fn kind_of(path: &[u16], facts: &SrcFacts) -> SourceKind {
 }
 
 /// `check_source`'s sentence as a code (the window's own words, pinned by a test).
-fn source_refusal(text: &str) -> (&'static str, &'static str) {
+pub(crate) fn source_refusal(text: &str) -> (&'static str, &'static str) {
     if text.starts_with("This is the disk VibeRescue runs from") {
         ("exe_disk", "The source is on the disk VibeRescue runs from, which is never a source, so nothing more was read.")
     } else if text.starts_with("Cannot prove this is not the disk VibeRescue runs from") {
@@ -1468,7 +2669,7 @@ fn source_refusal(text: &str) -> (&'static str, &'static str) {
 
 /// Why the source's path walk stopped, as the error (`Denied` is no error: the answer is
 /// `needs_admin`, exit 0).
-fn source_step_failure(e: StepFail, shown: &Path) -> Failure {
+pub(crate) fn source_step_failure(e: StepFail, shown: &Path) -> Failure {
     let (code, sentence): (&'static str, &'static str) = match e {
         StepFail::Missing => return Failure::new("not_found", "There is no folder at the source path.").with_path(shown),
         StepFail::Denied => ("needs_admin", "The source path goes through a folder this account may not list, so nothing more was read."),
@@ -1613,6 +2814,7 @@ fn gather_on(disk: &Disk, folders: &Folders, protected: &Protected, src: &Checke
                         x.warn("carries_sign_ins");
                     }
                     x.facts = Some(f.clone());
+                    x.src_walked = Some(w.path.clone());
                 });
                 Some(f)
             }
@@ -1729,7 +2931,9 @@ fn judge_dest(disk: &Disk, protected: &Protected, dst: &Checked, vol: &Vol, side
     if listed_id != 0 && place.ident.id64() != 0 && listed_id != place.ident.id64() {
         return refuse_done("dest_link");
     }
-    if (disk.windows_volume)().is_some_and(|w| same_guid(&w, &place.guid)) {
+    // Live checks only: a scratch source and destination on the test PC's one disk.
+    let lifted = dev_any_disk(&[&path, &side.path]);
+    if !lifted && (disk.windows_volume)().is_some_and(|w| same_guid(&w, &place.guid)) {
         put(shared, |x| x.refuse("system_volume"));
     }
     // Inside the source or holding it: by the walked paths, and by the final paths where the
@@ -1741,9 +2945,11 @@ fn judge_dest(disk: &Disk, protected: &Protected, dst: &Checked, vol: &Vol, side
     } else if holds {
         put(shared, |x| x.refuse("holds_source"));
     }
+    put(shared, |x| x.dest_walked = Some((path.clone(), place.ident)));
     // The disks: the window's pair check, on the source's own place or, past a folder that could
     // not be listed, on its volume and disks (RESCUE-N-2).
-    match identity::check_pair(&side.local, &Place::Local(place.clone())) {
+    let pair = if lifted { Verdict::Ok { warnings: Vec::new() } } else { (disk.pair)(&side.local, &Place::Local(place.clone())) };
+    match pair {
         Verdict::Refused(_) => put(shared, |x| {
             if !x.why_not.contains(&"inside_source") && !x.why_not.contains(&"holds_source") {
                 x.refuse("same_disk");
@@ -1789,7 +2995,13 @@ pub fn may_follow(name: &[u16], own: Option<&[u16]>, root: &[u16]) -> bool {
     let foreign = match profile_part(own) {
         None => false,
         Some((_, false)) => true,
-        Some((t, true)) => !profile_part(root).is_some_and(|(s, named)| named && identity::inside(&s, &t) && identity::inside(&t, &s)),
+        // The source's own profile only when the source IS that `Users\<name>` (RESCUEW-N-5): a
+        // folder inside a profile is no profile, and a link out of it to its profile's folders is
+        // not followed.
+        Some((t, true)) => {
+            let same = |a: &[u16], b: &[u16]| identity::inside(a, b) && identity::inside(b, a);
+            !profile_part(root).is_some_and(|(s, named)| named && same(&s, root) && same(&s, &t))
+        }
     };
     named && !volume_root && !foreign && !identity::inside(own, root) && !identity::inside(root, own)
 }
@@ -1816,7 +3028,7 @@ fn profile_part(path: &[u16]) -> Option<(Vec<u16>, bool)> {
 
 /// A local drive's volume (`\\?\Volume{…}\`), for a link's letter on this PC: a fixed or
 /// removable drive only (the source layer's own rule).
-fn local_volume(letter: u16) -> Option<Vec<u16>> {
+pub(crate) fn local_volume(letter: u16) -> Option<Vec<u16>> {
     use windows_sys::Win32::Storage::FileSystem::{GetDriveTypeW, GetVolumeNameForVolumeMountPointW};
     let root = win::z(&[letter, u16::from(b':'), win::BACKSLASH]);
     // SAFETY: a NUL-terminated root.
@@ -1853,16 +3065,17 @@ fn link_subst(path: &[u16]) -> Option<Vec<u16>> {
 
 /// The source as the command line counts it: the rescue's walk unchanged but for the profile
 /// links it follows (`may_follow`); one it does not follow is counted as a link (the walker lists
-/// it with where it points) and named once in `refused`.
-struct Bounded<'a> {
-    inner: &'a dyn Source,
+/// it with where it points) and named once in `refused`. (A rescue run reads its source by handle,
+/// `companion_run::HeldSource`, which follows links by the same `may_follow`.)
+pub(crate) struct Bounded {
+    inner: Arc<dyn Source>,
     root: Vec<u16>,
     letters: crate::source::Letters,
     deadline: Instant,
     refused: Mutex<std::collections::HashSet<Vec<u16>>>,
 }
 
-impl Source for Bounded<'_> {
+impl Source for Bounded {
     fn list(&self, rel: &[u16], limit: Duration, g: &Guard) -> Result<Vec<Entry>, Fail> {
         self.inner.list(rel, limit, g)
     }
@@ -1908,7 +3121,7 @@ fn size_of(world: &dyn World, f: &SrcFacts, deadline: Instant, limit: Duration, 
         g.end();
         l
     };
-    let bounded = Bounded { inner: &paced, root: f.local.final_path.clone(), letters, deadline, refused: Mutex::default() };
+    let bounded = Bounded { inner: Arc::new(paced), root: f.local.final_path.clone(), letters, deadline, refused: Mutex::default() };
     let late = || Instant::now() >= deadline;
     let layout = match walk::layout(&bounded, f.kind, limit, g) {
         Ok(l) => l,
@@ -2351,6 +3564,7 @@ fn job_rows(folder: &Checked, names: &[String], pc: &str, private: bool) -> Vec<
             "resumable" => resumable,
             "not_resumable" => not_resumable,
             "resume_by" => resumable.then_some(if m.helper { "window_admin" } else { "window" }),
+            "command_line" => matches!(not_resumable, None | Some("may_be_open")) && !m.helper && m.dest.unc.is_empty() && !m.dest.unproven,
         };
         out.push(JobRow { created: m.created_ms, value: v, unfinished, resumable, usable: true });
     }

@@ -533,6 +533,19 @@ impl Appender {
         Appender { failed: f.is_err(), file: f.ok() }
     }
 
+    /// A record file the command line opened itself, by its folder's handle (made new, or proved
+    /// a plain file with one name): appended to as every record file is.
+    pub(crate) fn from_file(f: std::fs::File) -> Appender {
+        Appender { file: Some(f), failed: false }
+    }
+
+    /// `resume` on a record file the command line opened itself: cut back to `len`, then appended.
+    pub(crate) fn resume_file(mut f: std::fs::File, len: u64) -> Appender {
+        use std::io::{Seek, SeekFrom};
+        let r = f.set_len(len).and_then(|_| f.seek(SeekFrom::End(0))).and_then(|_| f.sync_data());
+        Appender { failed: r.is_err(), file: r.ok().map(|_| f) }
+    }
+
     /// No file at all (portable and read-only, or the folder could not be written).
     pub fn none() -> Appender {
         Appender { file: None, failed: true }
@@ -557,7 +570,16 @@ pub const IN_ANOTHER_WINDOW: &str = "This job is open in another VibeRescue wind
 /// it is closed, the process's end included; one a power cut left behind is held by nobody and is
 /// simply taken over.
 pub struct JobLock {
-    _file: std::fs::File,
+    _file: Box<dyn Send + Sync>,
+}
+
+impl JobLock {
+    /// A job's lock the command line took itself, through its own folder held as itself (the same
+    /// file, opened with no sharing and deleted when closed, never through a link): the engine
+    /// holds it for the run as it holds one of its own (`Setup::lock`).
+    pub(crate) fn kept(hold: impl Send + Sync + 'static) -> JobLock {
+        JobLock { _file: Box::new(hold) }
+    }
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -578,7 +600,7 @@ pub fn lock_job(dir: &Path, id: &str) -> Result<JobLock, LockError> {
     match r {
         Ok(mut f) => {
             let _ = writeln!(f, "{}", std::process::id());
-            Ok(JobLock { _file: f })
+            Ok(JobLock { _file: Box::new(f) })
         }
         Err(e) if e.raw_os_error() == Some(ERROR_SHARING_VIOLATION as i32) => Err(LockError::Held),
         Err(e) => Err(LockError::Other(e.to_string())),

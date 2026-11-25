@@ -284,13 +284,39 @@ pub fn start(setup: Setup, events: impl Fn(Event) + Send + 'static) -> Running {
     start_with(setup, Arc::new(Control::default()), events)
 }
 
+/// Writes a job's meta whole; true when it is on disk (`Records::save_meta`).
+pub type MetaSaver = Box<dyn Fn(&Meta) -> bool + Send>;
+
+/// The job's record files as the command line hands them over: opened by handle in its own data
+/// folder held as itself (never by path), and how they go at the job's end (by handle too). The
+/// window never uses this: it opens and deletes its records by path (`state_dir`).
+pub struct Records {
+    pub files: Appender,
+    pub log: Appender,
+    /// Deletes the job's file list and log at its end (called once the ended meta is on disk).
+    pub forget: Box<dyn FnOnce() + Send>,
+    /// Writes the job's meta whole (the command line's: by its data folder's handle, never by a
+    /// path); true when it is on disk. The window writes its meta by path (`state::write_meta`).
+    pub save_meta: MetaSaver,
+}
+
+/// `start` with the record files already open (the command line's route: `Records`).
+pub fn start_records(setup: Setup, records: Records, events: impl Fn(Event) + Send + 'static) -> Running {
+    let ctl = Arc::new(Control::default());
+    let model = Shared::new(Model::new(&[]));
+    let guard = Guard::new();
+    let (c, m, g) = (ctl.clone(), model.clone(), guard.clone());
+    let thread = std::thread::Builder::new().name("reader".into()).spawn(move || run(setup, Some(records), c, m, g, Box::new(events))).expect("the reader thread");
+    Running { ctl, model, guard, thread: Some(thread) }
+}
+
 /// Tests: a job on a control set up before it starts (a crash at a given step).
 #[doc(hidden)]
 pub fn start_with(setup: Setup, ctl: Arc<Control>, events: impl Fn(Event) + Send + 'static) -> Running {
     let model = Shared::new(Model::new(&[]));
     let guard = Guard::new();
     let (c, m, g) = (ctl.clone(), model.clone(), guard.clone());
-    let thread = std::thread::Builder::new().name("reader".into()).spawn(move || run(setup, c, m, g, Box::new(events))).expect("the reader thread");
+    let thread = std::thread::Builder::new().name("reader".into()).spawn(move || run(setup, None, c, m, g, Box::new(events))).expect("the reader thread");
     Running { ctl, model, guard, thread: Some(thread) }
 }
 
@@ -331,6 +357,8 @@ struct Ctx {
     wstatus: Arc<writer::Status>,
     files: Appender,
     state_dir: Option<PathBuf>,
+    /// The command line's meta writer (`Records::save_meta`); None: by path, as the window writes.
+    meta_saver: Option<MetaSaver>,
     events: Box<dyn Fn(Event) + Send>,
     cache: HashMap<Vec<u16>, Vec<Entry>>,
     max_file: Option<u64>,
@@ -343,7 +371,7 @@ fn round_up(n: u64, unit: u64) -> u64 {
     n.div_ceil(unit.max(1)) * unit.max(1)
 }
 
-fn run(s: Setup, ctl: Arc<Control>, model: Shared, g: Arc<Guard>, events: Box<dyn Fn(Event) + Send>) {
+fn run(s: Setup, records: Option<Records>, ctl: Arc<Control>, model: Shared, g: Arc<Guard>, events: Box<dyn Fn(Event) + Send>) {
     g.bind_reader();
     // One window per job (RESCUE-2): the job's lock, held until this thread ends. Another
     // window has it: nothing of this job is touched here.
@@ -361,16 +389,17 @@ fn run(s: Setup, ctl: Arc<Control>, model: Shared, g: Arc<Guard>, events: Box<dy
         (None, None) => None,
     };
     crate::source::watchdog(g.clone());
-    let (files, log) = match &s.state_dir {
-        Some(d) => {
+    let (files, log, forget, meta_saver) = match (records, &s.state_dir) {
+        (Some(r), _) => (r.files, r.log, Some(r.forget), Some(r.save_meta)),
+        (None, Some(d)) => {
             let _ = std::fs::create_dir_all(d);
             let (_, f, l) = state::paths(d, &s.meta.id);
             match &s.replay {
-                Some(r) => (Appender::resume(&f, r.files_end), Appender::resume(&l, r.log_end)),
-                None => (Appender::open(&f), Appender::open(&l)),
+                Some(r) => (Appender::resume(&f, r.files_end), Appender::resume(&l, r.log_end), None, None),
+                None => (Appender::open(&f), Appender::open(&l), None, None),
             }
         }
-        None => (Appender::none(), Appender::none()),
+        (None, None) => (Appender::none(), Appender::none(), None, None),
     };
     let rec = Arc::new(Recorder { model: model.clone(), log: Mutex::new(log) });
     let wstatus = Arc::new(writer::Status::default());
@@ -393,6 +422,7 @@ fn run(s: Setup, ctl: Arc<Control>, model: Shared, g: Arc<Guard>, events: Box<dy
         wstatus,
         files,
         state_dir: s.state_dir,
+        meta_saver,
         events,
         cache: HashMap::new(),
         max_file: (fs == "FAT32" || fs == "FAT").then_some(0xFFFF_FFFF),
@@ -423,7 +453,12 @@ fn run(s: Setup, ctl: Arc<Control>, model: Shared, g: Arc<Guard>, events: Box<dy
     {
         c.files = Appender::none();
         *c.rec.log.lock().unwrap_or_else(|e| e.into_inner()) = Appender::none();
-        let _ = state::forget_records(&d, &c.meta.id);
+        match forget {
+            Some(f) => f(),
+            None => {
+                let _ = state::forget_records(&d, &c.meta.id);
+            }
+        }
     }
     g.done.store(true, std::sync::atomic::Ordering::SeqCst);
     (c.events)(Event::Ended { stopped });
@@ -446,6 +481,9 @@ impl Ctx {
             if let Some((model, serial)) = self.ctl.disk() {
                 m.dest.disk_model = model;
                 m.dest.disk_serial = serial;
+            }
+            if let Some(save) = &self.meta_saver {
+                return save(&m);
             }
             return state::write_meta(d, &m).is_ok();
         }
@@ -802,6 +840,9 @@ impl Ctx {
         match f {
             Fail::HelperGone => Some(Pause::HelperGone),
             Fail::HelperStuck => Some(Pause::HelperStuck),
+            // Held back by the source (the command line's): paused before a byte, the file left
+            // as it was for whoever answers (the command line ends the run there).
+            Fail::Held => Some(Pause::User),
             Fail::Os(c) if disk_gone_code(c) => match self.src.root_answers(&self.g) {
                 Answer::Same => None,
                 Answer::Gone(e) => Some(Pause::SourceGone(e)),
@@ -835,7 +876,7 @@ impl Ctx {
         }
         let data_reparse = item.attrs & windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT != 0;
         let t0 = Instant::now();
-        let mut f = match self.src.open(&item.rel, data_reparse, self.t.open, &self.g) {
+        let mut f = match self.src.open_item(&item, data_reparse, self.t.open, &self.g) {
             Ok(f) => f,
             Err(fail) => return self.open_failed(id, fail, pass, t0),
         };

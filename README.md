@@ -60,14 +60,48 @@ end in `.json`, when its folder does not exist, when it would land in VibeRescue
 | `help` | Every command, option, default, example and result field |
 | `version` | The app, its version, the contract version (2) and `elevated` |
 | `sources [--private] [--limit N]` | The local disks VibeRescue can rescue from and the user profiles on them, as the window's first screen lists them |
-| `check <source> --to <folder> [--max 110s] [--private]` | A planned rescue judged without changing or creating anything: can this account read the source, how much is there (counted as the rescue's own walk counts it), does it fit, may the destination take it (`verdict`, and `why_not` codes such as `system_volume`, `cloud_folder`, `same_disk`, `inside_source`) |
-| `jobs [--private] [--limit N]` | The rescue jobs the window has saved and their state: unfinished (resumable in the window), stopped, finished |
+| `check <source> --to <folder> [--max 110s] [--private]` | A planned rescue judged without copying anything: can this account read the source, how much is there (counted as the rescue's own walk counts it), does it fit, may the destination take it (`verdict`, and `why_not` codes such as `system_volume`, `cloud_folder`, `same_disk`, `inside_source`). With verdict ok it saves the pre-flight under a `check_id` (for a day) |
+| `run <check id> [--skip-denied] [--report f.html [--customer name]] [--max 110s] [--private]` | Starts exactly the rescue that check judged, with the window's own copy, into a new job folder on the destination; everything is judged again first |
+| `resume <job> [same options]` | Carries on an unfinished job: one the command line started, or one the window started without administrator rights that nobody holds |
+| `jobs [--private] [--limit N]` | The rescue jobs saved on this PC and their state: unfinished, stopped, finished (`command_line` says whether `resume` takes one) |
+| `history [--limit N]` | The checks the command line saved, and how their jobs stand |
+| `start run\|resume ...`, `status <run>`, `stop <run>`, `runs` | A rescue in the background (one at a time); `stop` is the window's close: the job stays resumable |
 
-The command line only reads for now: **the rescue itself (start, pause, resume, stop, forget) is
-done in VibeRescue's window**. It never asks for administrator rights: another user's profile
-answers `needs_admin` (exit 0), and the window asks for the rights at Start. It contacts no other
-machine: a source or destination on a network drive or share is refused before anything opens it
-(`--out` may still name a mapped network drive). The source may be a failing disk, so `check`
+The rescue runs with VibeRescue's own engine, exactly as the window runs it, but **never with
+administrator rights**: another user's profile answers `needs_admin` (exit 0) and saves no
+pre-flight; what this account cannot read inside a source is counted (`needs_admin`) and listed in
+the window's report; a job started from an elevated shell is saved as needing those rights, so only
+the window resumes it. It only ever reads the source (no pre-read, no second pass of its own, no
+read-back of the source: each copy is checked by reading the destination back). `run` takes only a
+check id: the source and the destination are walked again and compared with the check by identity
+(`changed` otherwise), and every refusal of `check` is judged again (the same disk, the Windows
+volume, a cloud folder, inside the source, VibeRescue's own folders, a network drive), with the
+free space measured again. The job folder is made inside the destination by its handle and held for
+the whole run (it, and every folder above it, cannot be renamed or swapped meanwhile); every file
+is written under its part name and renamed into place, never over another file, and nothing is ever
+made through a link. The job's record is the window's (`rescue-<id>.json`, `.files`, `.log`), so
+the window shows and resumes a command-line job and the reverse; its file list and log go when the
+job ends. One rescue runs at a time, and a check and a rescue of the same disk never run together.
+`--report` writes the window's customer report at the end, never over a file; the names of the
+files not copied go in only with `--private`. Source files are opened for reading only, by
+handle from the source's root held open, one name at a time and never through a link, each proved
+to be the file the walk listed before a byte is read: on NTFS by its file id (its size and time
+are then the open file's own, which a dirty shutdown can leave newer than the folder's listing),
+on any other file system (FAT32, exFAT, ReFS and the rest) by the size and last write the walk
+listed. A folder swapped for a link meanwhile, or another file in its place, is not copied (listed
+with its code). Windows may update a source file's last-access time; nothing else on the source is
+written, and no output (`--out`, `--report`, a background run's file) of any command may land
+anywhere on the disk of the source or of any unfinished job's source (`inside_source`,
+`same_disk`). The job's record files and its job file are written by handle, never through a link
+(a final record that cannot be written answers `failed`, `records`, never finished); a finished
+job leaves none behind. A resumed job skips a file it placed only when the destination still holds
+that very file (its identity, size and time); a command-line job whose record of placed files is
+missing is refused (`records`); files the window placed are trusted on their size, as the window
+trusts them, and the summary says how many.
+
+It contacts no other machine: a source or destination on a network drive or share is refused before
+anything opens it (`--out` may still name a mapped network drive). The source may be a failing
+disk, so `check`
 reads it patiently, but it does walk the whole source, as the rescue's first walk does: one
 listing of every folder in it. On a weak disk that is real wear and time (a whole volume's
 folders, or the hundreds of thousands of a busy profile), so check a source once, not in a loop,
@@ -86,7 +120,12 @@ window never ran on that PC, and only that folder. Profile names are given
 (they are how a source is chosen); the name of a file inside a source never is, only counts and
 sizes. Disk and volume serial numbers only with `--private` (`withheld` says what was left out).
 The window's saved jobs are read read-only: a job's lock is never opened (`in_use` says
-`unknown` while its lock file is there), and a damaged job file is reported, never repaired.
+`unknown` while its lock file is there), and a damaged job file is reported, never repaired. The
+command line's own leftover record files (an ended job's, or a killed run's before its job file was
+written, whose lock nobody holds) are deleted by the next command.
+
+Still to be run by hand before a release: one run each from a FAT32 and an exFAT stick; a disk
+after a dirty shutdown; ReFS.
 
 A real run (paths shortened):
 

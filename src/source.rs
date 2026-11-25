@@ -96,6 +96,9 @@ pub enum Fail {
     HelperGone,
     /// The administrator helper gave up on the disk: too many of its opens hung (RESCUE-9).
     HelperStuck,
+    /// The source holds this open back until it is answered (the command line's: another user's
+    /// profile met without `--skip-denied`): nothing read, nothing recorded, the run pauses.
+    Held,
 }
 
 impl Fail {
@@ -105,6 +108,7 @@ impl Fail {
             Fail::Os(c) => *c,
             Fail::HelperGone => ERROR_BROKEN_PIPE,
             Fail::HelperStuck => ERROR_BUSY,
+            Fail::Held => ERROR_ACCESS_DENIED,
         }
     }
 }
@@ -296,6 +300,12 @@ pub trait Source: Send + Sync {
     /// The listing of the folder a followed link at `rel` points to.
     fn list_link(&self, _rel: &[u16], _limit: Duration, _g: &Guard) -> Result<Vec<Entry>, Fail> {
         Err(Fail::Os(ERROR_NOT_SUPPORTED))
+    }
+    /// The file of a walked item for reading (what the engine opens): `open` of its path. A
+    /// source that proves what it opened against what its walk listed (the command line's, by
+    /// handle) takes the item itself; every other source opens by `rel` as before.
+    fn open_item(&self, item: &crate::job::Item, data_reparse: bool, limit: Duration, g: &Guard) -> Result<Box<dyn SourceFile>, Fail> {
+        self.open(&item.rel, data_reparse, limit, g)
     }
 }
 
@@ -576,6 +586,16 @@ impl Source for Real {
 pub struct RealFile {
     h: Handle,
     ev: Handle,
+}
+
+impl RealFile {
+    /// A file the command line opened itself (overlapped, unbuffered, by its folder's handle),
+    /// read as every source file is.
+    pub(crate) fn of(h: Handle) -> Result<RealFile, Fail> {
+        // SAFETY: an unnamed manual-reset event for the overlapped reads.
+        let ev = Handle::valid(unsafe { windows_sys::Win32::System::Threading::CreateEventW(std::ptr::null(), 1, 0, std::ptr::null()) }).ok_or(Fail::Os(win::last_error()))?;
+        Ok(RealFile { h, ev })
+    }
 }
 
 impl SourceFile for RealFile {

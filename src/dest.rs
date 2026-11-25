@@ -299,6 +299,23 @@ impl RealPart {
     fn h(&self) -> HANDLE {
         self.h.as_ref().map_or(INVALID_HANDLE_VALUE, |h| h.0)
     }
+
+    /// A part on a handle the command line opened itself, by its folder's handle (never by
+    /// path): written, read back, cut and deleted as every part is. Its `finish` is the command
+    /// line's own (a rename by the target folder's handle).
+    pub(crate) fn of(h: Handle) -> RealPart {
+        RealPart { h: Some(h) }
+    }
+
+    /// Its handle, for the command line's own rename and times (None once finished).
+    pub(crate) fn handle(&self) -> Option<&Handle> {
+        self.h.as_ref()
+    }
+
+    /// Let go of its handle (the command line's `finish` closed the copy in place).
+    pub(crate) fn close(&mut self) {
+        self.h = None;
+    }
 }
 
 /// A synchronous positioned transfer on a handle opened without FILE_FLAG_OVERLAPPED.

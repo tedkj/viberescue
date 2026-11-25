@@ -8,6 +8,8 @@ pub mod cli;
 pub mod cli_core;
 pub mod cli_guard;
 pub mod companion;
+pub mod companion_run;
+pub mod cli_runs;
 pub mod controller;
 pub mod dest;
 #[cfg(feature = "dev-hooks")]
