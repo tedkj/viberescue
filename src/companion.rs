@@ -232,7 +232,7 @@ const RUN: Cmd = Cmd {
     examples: &["run 3f2a91c04b7e5d18", "run 3f2a91c04b7e5d18 --report F:\\Rescue\\ola.html --customer \"Ola Nordmann\""],
     result: RUN_RESULT,
     notes: &[
-        "Everything check refuses is refused again here (state words): the same disk (same_disk), a cloud folder whose contents are not on this disk (cloud_folder), inside the source (inside_source) or holding it (holds_source), VibeRescue's own folders (own_folder), a source on a network drive (network_drive), the disk VibeRescue runs from (exe_disk), disks Windows cannot tell apart when the check was not given --disks-differ (unproven), less free space than the check counted (not_enough_space), another user's source in a shell that is not elevated (needs_admin); a source or destination that is not the one the check judged (another folder, or a drive letter that now leads to another share) is changed; a check older than a day is expired, made on another PC other_pc, used already used. In an elevated shell a check must be one an elevated shell made and bound (bound true): any other, or one whose file changed since, is check_unbound (any program of this account can write VibeRescue's data folder, so a check there alone never decides what an elevated run reads or where it writes); the binding is used up by the run.",
+        "Everything check refuses is refused again here (state words): the same disk (same_disk), a cloud folder whose contents are not on this disk (cloud_folder), inside the source (inside_source) or holding it (holds_source), VibeRescue's own folders (own_folder), a source on a network drive (network_drive), the disk VibeRescue runs from (exe_disk), disks Windows cannot tell apart when the check was not given --disks-differ (unproven), less free space than the check counted (not_enough_space), another user's source in a shell that is not elevated (needs_admin); a source or destination that is not the one the check judged (another folder, or a drive letter that now leads to another share) is changed; a check older than a day is expired, made on another PC other_pc, used already used. In an elevated shell a check must be one an elevated shell made and bound (bound true): any other, or one whose file changed since, is check_unbound (any program of this account can write VibeRescue's data folder, so a check there alone never decides what an elevated run reads or where it writes); the binding is used up by the run; a record key that is not admin-only (its owner Administrators or SYSTEM, write rights for them and TrustedInstaller only) is store_untrusted. Every elevated command prunes that record: bindings of checks that are gone or expired, and the oldest past 500 records; a job's record goes when an elevated command finishes, ends, forgets or deletes the job.",
         "The job folder (VibeRescue <date> <label>, or with (2) when one is there) is made inside the destination by its handle and held for the whole run, so neither it nor any folder above it can be renamed or swapped meanwhile; every folder and file of the copy is made inside it by handle, never through a link, each file under its part name and renamed into place, never over another file. On a share the same calls go to the share's server, which keeps the hold and the names as Windows' own file server does. One rescue runs at a time (busy, state cap), and one per source disk (busy, checking).",
         "The job's record (rescue-<id>.json, .files and .log in VibeRescue's data folder) is the window's: VibeRescue's window shows and resumes the job, and its file list and log go when the job ends, as in the window. Started from an elevated shell, the job is saved as needing administrator rights (the window asks for them at a resume; this command line resumes it from an elevated shell).",
     ],
@@ -252,7 +252,7 @@ const RESUME: Cmd = Cmd {
     examples: &["resume 3f2a91c04b7e", "resume 3f2a91c04b7e --max 30m", "resume 3f2a91c04b7e --disks-differ"],
     result: RUN_RESULT,
     notes: &[
-        "Refused (state words): window_admin (the job reads its source with administrator rights and this shell is not elevated), unproven (Windows cannot tell the two disks apart now, though it could at the start: --disks-differ says they differ), other_serial (the destination's disk reports another hardware serial than at the start: --disks-differ says it is that disk), open_in_window (busy: a window or another command line holds the job), ended, other_pc, records (its records are missing or damaged), source_gone (the source the job started from is not here), not_same_dest (another volume or share, or the job folder or its marker is not there), and every refusal run gives. A job started although the disks could not be told apart goes on without asking again, as in the window. In an elevated shell (resume and end alike) only a job an elevated run of this command line started goes on: its source's and job folder's identities, kept then in VibeRescue's administrators-only record (HKLM\\\\SOFTWARE\\\\VibeRescue\\\\CommandLine), are proved again (no_record when there is none, changed when they differ); any other job is resumed from a shell that is not elevated, or in the window.",
+        "Refused (state words): window_admin (the job reads its source with administrator rights and this shell is not elevated), unproven (Windows cannot tell the two disks apart now, though it could at the start: --disks-differ says they differ), other_serial (the destination's disk reports another hardware serial than at the start: --disks-differ says it is that disk), open_in_window (busy: a window or another command line holds the job), ended, other_pc, records (its records are missing or damaged), source_gone (the source the job started from is not here), not_same_dest (another volume or share, or the job folder or its marker is not there), and every refusal run gives. A job started although the disks could not be told apart goes on without asking again, as in the window. In an elevated shell (resume and end alike) only a job an elevated run of this command line started goes on: its source's and job folder's identities, kept then in VibeRescue's administrators-only record (HKLM\\\\SOFTWARE\\\\VibeRescue\\\\CommandLine), are proved again (no_record when there is none, changed when they differ, store_untrusted when that record's key is not admin-only); any other job is resumed from a shell that is not elevated, or in the window. A job VibeRescue's window started with administrator rights has no such record (the window's helper keeps none), so an elevated shell answers no_record and the window resumes it.",
         "A file the record says is done is skipped only when the destination holds it at its recorded name with its recorded size; otherwise it is copied again, under a numbered name when its name is taken. The source is never read to decide. A part found in place goes on from what its sidecar proves (the destination is read back, never the source). Only parts of this job's own pattern that its record names are ever deleted or cut; any other part or sidecar name is left alone and counted (temps_unlisted).",
     ],
     values: &[("state", RUN_STATE_VALUES), ("pause_reason", PAUSE_VALUES)],
@@ -382,6 +382,7 @@ const STATES: &[&str] = &[
     "other_serial",
     "check_unbound",
     "no_record",
+    "store_untrusted",
     "not_enough_space",
     "window_admin",
     "open_in_window",
@@ -606,18 +607,20 @@ impl Services {
             volume_of_serial: Box::new(volume_of_serial),
             open_root: Box::new(|p: &[u16]| crate::source::create(p, true, false)),
         };
+        let folders = folders();
+        let state = folders.state.clone();
         Services {
             disk: Arc::new(disk),
             profiles: Box::new(|vols: &[Vol]| {
                 let vols = vols.to_vec();
                 within(PROFILES_WAIT, move || crate::profiles::profiles(&vols, crate::profiles::VOLUME_LIMIT))
             }),
-            folders: folders(),
+            folders,
             pc: win::machine_guid(),
             write: Box::new(guard::write_output),
             elevated: guard::elevation(),
             backup: Box::new(crate::helper::enable_backup),
-            store: Box::new(HklmStore),
+            store: real_store(&state),
             protect_system: guard::elevation() != Some(false),
             timing: crate::engine::Timing::real(),
             spawn: Box::new(crate::cli_runs::spawn_detached),
@@ -1092,8 +1095,14 @@ impl Key {
 /// with an elevated token: its source's and job folder's identities). VibeRescue's helper keeps no
 /// store of its own (it is a pipe that opens files), so this is the smallest admin-only place:
 /// `HKLM\SOFTWARE\VibeRescue\CommandLine`, made by the elevated command with a protected DACL
-/// (Administrators and SYSTEM full, Users read). Unelevated, `put` fails and nothing asks it to.
+/// (Administrators and SYSTEM full, Users read). Unelevated, `put` fails and nothing asks it to. An
+/// existing key is trusted only when its owner is Administrators or SYSTEM and nobody else but
+/// TrustedInstaller may write to it (`sd_trusted`); else every call fails (`store_untrusted`). A
+/// dev-hooks build keeps it in its dev home instead (`DevStore`): no dev exe writes HKLM.
 pub trait AdminStore: Send + Sync {
+    /// Whether the store may be trusted: Ok when it is not there yet (the first `put` makes it
+    /// admin-only) or is admin-only; Err(`store_untrusted`) otherwise.
+    fn trusted(&self) -> Result<(), &'static str>;
     /// Writes one record (`check-<id>`, `job-<id>`).
     fn put(&self, name: &str, value: &str) -> Result<(), u32>;
     /// Reads one record.
@@ -1101,12 +1110,22 @@ pub trait AdminStore: Send + Sync {
     /// Reads one record and deletes it (a binding is used once). None: not there, or it could not
     /// be deleted (then it is not used either).
     fn take(&self, name: &str) -> Option<String>;
+    /// The records' names (at most `STORE_CAP` + some: for the prune).
+    fn names(&self) -> Vec<String>;
 }
+
+/// The most records kept: past it the oldest go first (`companion_run::prune_store`).
+pub const STORE_CAP: usize = 500;
+
+/// Why the store is not used.
+pub const STORE_UNTRUSTED: &str = "store_untrusted";
 
 /// The store's key below HKLM.
 pub const STORE_KEY: &str = r"SOFTWARE\VibeRescue\CommandLine";
 
-/// The real store (`AdminStore`): the registry key `STORE_KEY`, its values REG_SZ.
+/// The real store (`AdminStore`): the registry key `STORE_KEY`, its values REG_SZ. Not in a
+/// dev-hooks build's services (`DevStore`).
+#[cfg_attr(feature = "dev-hooks", allow(dead_code))]
 pub struct HklmStore;
 
 /// A record's text read from the store: at most this long.
@@ -1121,10 +1140,17 @@ struct AdminOnly {
 }
 
 fn admin_only() -> Option<AdminOnly> {
-    use windows_sys::Win32::Security::{ACL, ACL_REVISION, AddAccessAllowedAceEx, CONTAINER_INHERIT_ACE, CreateWellKnownSid, InitializeAcl, InitializeSecurityDescriptor, OBJECT_INHERIT_ACE, SE_DACL_PROTECTED, SetSecurityDescriptorControl, SetSecurityDescriptorDacl, WinBuiltinAdministratorsSid, WinBuiltinUsersSid, WinLocalSystemSid};
+    use windows_sys::Win32::Security::{WinBuiltinAdministratorsSid, WinBuiltinUsersSid, WinLocalSystemSid};
     use windows_sys::Win32::System::Registry::{KEY_ALL_ACCESS, KEY_READ};
-    let mut sids = vec![[0u64; 9]; 3];
-    for (sid, kind) in sids.iter_mut().zip([WinBuiltinAdministratorsSid, WinLocalSystemSid, WinBuiltinUsersSid]) {
+    descriptor(&[(WinBuiltinAdministratorsSid, KEY_ALL_ACCESS), (WinLocalSystemSid, KEY_ALL_ACCESS), (WinBuiltinUsersSid, KEY_READ)], WinBuiltinAdministratorsSid)
+}
+
+/// A protected, absolute descriptor in memory: these well-known SIDs allowed these rights (each
+/// inherited by subkeys), and this owner.
+fn descriptor(aces: &[(windows_sys::Win32::Security::WELL_KNOWN_SID_TYPE, u32)], owner: windows_sys::Win32::Security::WELL_KNOWN_SID_TYPE) -> Option<AdminOnly> {
+    use windows_sys::Win32::Security::{ACL, ACL_REVISION, AddAccessAllowedAceEx, CONTAINER_INHERIT_ACE, CreateWellKnownSid, InitializeAcl, InitializeSecurityDescriptor, OBJECT_INHERIT_ACE, SE_DACL_PROTECTED, SetSecurityDescriptorControl, SetSecurityDescriptorDacl, SetSecurityDescriptorOwner};
+    let mut sids = vec![[0u64; 9]; aces.len() + 1];
+    for (sid, kind) in sids.iter_mut().zip(aces.iter().map(|a| a.0).chain([owner])) {
         let mut n = 72u32;
         // SAFETY: a 72-byte buffer (any well-known SID fits in 68).
         if unsafe { CreateWellKnownSid(kind, std::ptr::null_mut(), sid.as_mut_ptr().cast(), &mut n) } == 0 {
@@ -1134,12 +1160,12 @@ fn admin_only() -> Option<AdminOnly> {
     let mut acl = vec![0u64; 128];
     let pacl = acl.as_mut_ptr() as *mut ACL;
     let inherit = CONTAINER_INHERIT_ACE | OBJECT_INHERIT_ACE;
-    // SAFETY: a 1 KiB ACL buffer; three ACEs for the SIDs above.
+    // SAFETY: a 1 KiB ACL buffer; one ACE per SID above.
     unsafe {
         if InitializeAcl(pacl, 1024, ACL_REVISION) == 0 {
             return None;
         }
-        for (sid, rights) in sids.iter_mut().zip([KEY_ALL_ACCESS, KEY_ALL_ACCESS, KEY_READ]) {
+        for (sid, rights) in sids.iter_mut().zip(aces.iter().map(|a| a.1)) {
             if AddAccessAllowedAceEx(pacl, ACL_REVISION, inherit, rights, sid.as_mut_ptr().cast()) == 0 {
                 return None;
             }
@@ -1147,16 +1173,115 @@ fn admin_only() -> Option<AdminOnly> {
     }
     let mut sd: Box<windows_sys::Win32::Security::SECURITY_DESCRIPTOR> = Box::new(unsafe { std::mem::zeroed() });
     let psd = (&mut *sd as *mut windows_sys::Win32::Security::SECURITY_DESCRIPTOR).cast();
-    // SAFETY: a descriptor in our memory with the DACL above, protected from inheritance.
+    let owner_sid = sids.last_mut()?.as_mut_ptr().cast();
+    // SAFETY: a descriptor in our memory with the DACL and owner above, protected from inheritance.
     unsafe {
-        if InitializeSecurityDescriptor(psd, 1) == 0 || SetSecurityDescriptorDacl(psd, 1, pacl, 0) == 0 || SetSecurityDescriptorControl(psd, SE_DACL_PROTECTED, SE_DACL_PROTECTED) == 0 {
+        if InitializeSecurityDescriptor(psd, 1) == 0 || SetSecurityDescriptorDacl(psd, 1, pacl, 0) == 0 || SetSecurityDescriptorOwner(psd, owner_sid, 0) == 0 || SetSecurityDescriptorControl(psd, SE_DACL_PROTECTED, SE_DACL_PROTECTED) == 0 {
             return None;
         }
     }
     Some(AdminOnly { _sids: sids, _acl: acl, sd })
 }
 
+/// TrustedInstaller's SID (`S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464`) as
+/// its bytes.
+fn trusted_installer() -> Vec<u8> {
+    let mut b = vec![1u8, 6, 0, 0, 0, 0, 0, 5];
+    for sub in [80u32, 956_008_885, 3_418_522_649, 1_831_038_044, 1_853_292_631, 2_271_478_464] {
+        b.extend(sub.to_le_bytes());
+    }
+    b
+}
+
+/// Rights that let a holder change a key or its values: set and create, link, delete, change its
+/// DACL or owner, and the generic write and all.
+const KEY_WRITE_BITS: u32 = 0x2 | 0x4 | 0x20 | 0x0001_0000 | 0x0004_0000 | 0x0008_0000 | 0x4000_0000 | 0x1000_0000;
+
+/// A security descriptor the store may trust: its owner is Administrators or SYSTEM, it has a DACL,
+/// and every allow ACE that grants any write right names Administrators, SYSTEM or TrustedInstaller
+/// (deny ACEs change nothing; any other kind of ACE is not understood here: refused).
+///
+/// # Safety
+/// `psd` points at a valid security descriptor.
+unsafe fn sd_trusted(psd: windows_sys::Win32::Security::PSECURITY_DESCRIPTOR) -> bool {
+    use windows_sys::Win32::Security::{ACCESS_ALLOWED_ACE, ACE_HEADER, ACL, GetAce, GetLengthSid, GetSecurityDescriptorDacl, GetSecurityDescriptorOwner, IsWellKnownSid, PSID, WinBuiltinAdministratorsSid, WinLocalSystemSid};
+    let admin_or_system = |sid: PSID| unsafe { IsWellKnownSid(sid, WinBuiltinAdministratorsSid) != 0 || IsWellKnownSid(sid, WinLocalSystemSid) != 0 };
+    let ti = trusted_installer();
+    let is_ti = |sid: PSID| unsafe { GetLengthSid(sid) as usize == ti.len() && std::slice::from_raw_parts(sid as *const u8, ti.len()) == ti.as_slice() };
+    let (mut owner, mut defaulted): (PSID, i32) = (std::ptr::null_mut(), 0);
+    // SAFETY: per the caller; out pointers into the descriptor.
+    unsafe {
+        if GetSecurityDescriptorOwner(psd, &mut owner, &mut defaulted) == 0 || owner.is_null() || !admin_or_system(owner) {
+            return false;
+        }
+        let (mut present, mut dacl): (i32, *mut ACL) = (0, std::ptr::null_mut());
+        if GetSecurityDescriptorDacl(psd, &mut present, &mut dacl, &mut defaulted) == 0 || present == 0 || dacl.is_null() {
+            return false; // no DACL: anyone may write
+        }
+        for i in 0..u32::from((*dacl).AceCount) {
+            let mut ace: *mut std::ffi::c_void = std::ptr::null_mut();
+            if GetAce(dacl, i, &mut ace) == 0 || ace.is_null() {
+                return false;
+            }
+            match (*(ace as *const ACE_HEADER)).AceType {
+                0 => {
+                    let a = ace as *const ACCESS_ALLOWED_ACE;
+                    let sid = std::ptr::addr_of!((*a).SidStart) as PSID;
+                    if (*a).Mask & KEY_WRITE_BITS != 0 && !admin_or_system(sid) && !is_ti(sid) {
+                        return false;
+                    }
+                }
+                1 => {}
+                _ => return false,
+            }
+        }
+    }
+    true
+}
+
+/// Whether an open key may be trusted (`sd_trusted` on its owner and DACL, read by its handle).
+fn key_trusted(hk: windows_sys::Win32::System::Registry::HKEY) -> bool {
+    use windows_sys::Win32::Security::{DACL_SECURITY_INFORMATION, OWNER_SECURITY_INFORMATION};
+    use windows_sys::Win32::System::Registry::RegGetKeySecurity;
+    let info = OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION;
+    let mut need = 0u32;
+    // SAFETY: a size query on our key.
+    unsafe { RegGetKeySecurity(hk, info, std::ptr::null_mut(), &mut need) };
+    if need == 0 || need > 64 * 1024 {
+        return false;
+    }
+    let mut buf = vec![0u64; (need as usize).div_ceil(8)];
+    // SAFETY: an 8-aligned buffer of `need` bytes or more.
+    if unsafe { RegGetKeySecurity(hk, info, buf.as_mut_ptr().cast(), &mut need) } != 0 {
+        return false;
+    }
+    // SAFETY: the descriptor Windows wrote into our buffer.
+    unsafe { sd_trusted(buf.as_mut_ptr().cast()) }
+}
+
+/// The store's key opened (with `access` beside reading) and trusted, or why not: None when it is
+/// not there, Err when it is there and not admin-only.
+fn store_key(access: u32) -> Result<Option<Key>, &'static str> {
+    use windows_sys::Win32::Foundation::ERROR_FILE_NOT_FOUND;
+    use windows_sys::Win32::System::Registry::{HKEY_LOCAL_MACHINE, KEY_READ, RegOpenKeyExW};
+    let mut hk = std::ptr::null_mut();
+    let path = win::z(&win::w(STORE_KEY));
+    // SAFETY: an open of the store's key; closed by `Key`.
+    match unsafe { RegOpenKeyExW(HKEY_LOCAL_MACHINE, path.as_ptr(), 0, KEY_READ | access, &mut hk) } {
+        0 => {
+            let key = Key(hk);
+            if key_trusted(key.0) { Ok(Some(key)) } else { Err(STORE_UNTRUSTED) }
+        }
+        ERROR_FILE_NOT_FOUND => Ok(None),
+        _ => Err(STORE_UNTRUSTED),
+    }
+}
+
 impl AdminStore for HklmStore {
+    fn trusted(&self) -> Result<(), &'static str> {
+        store_key(0).map(|_| ())
+    }
+
     fn put(&self, name: &str, value: &str) -> Result<(), u32> {
         use windows_sys::Win32::Security::SECURITY_ATTRIBUTES;
         use windows_sys::Win32::System::Registry::{HKEY_LOCAL_MACHINE, KEY_READ, KEY_SET_VALUE, REG_OPTION_NON_VOLATILE, REG_SZ, RegCreateKeyExW, RegSetValueExW};
@@ -1171,6 +1296,11 @@ impl AdminStore for HklmStore {
             return Err(r);
         }
         let key = Key(hk);
+        // The DACL above is applied only to a key made now: one that was there is written only
+        // when it is admin-only (`sd_trusted`), and a new one is checked the same way.
+        if !key_trusted(key.0) {
+            return Err(windows_sys::Win32::Foundation::ERROR_ACCESS_DENIED);
+        }
         let n = win::z(&win::w(name));
         let v = win::z(&win::w(value));
         // SAFETY: a NUL-terminated name and a REG_SZ of the given byte length on our key.
@@ -1179,24 +1309,78 @@ impl AdminStore for HklmStore {
     }
 
     fn get(&self, name: &str) -> Option<String> {
-        use windows_sys::Win32::System::Registry::HKEY_LOCAL_MACHINE;
-        let key = Key::open(HKEY_LOCAL_MACHINE, STORE_KEY)?;
+        let key = store_key(0).ok().flatten()?;
         key.text_units(&win::w(name)).map(|u| win::lossy(&u)).filter(|t| t.chars().count() <= RECORD_CAP)
     }
 
     fn take(&self, name: &str) -> Option<String> {
-        use windows_sys::Win32::System::Registry::{HKEY_LOCAL_MACHINE, KEY_READ, KEY_SET_VALUE, RegDeleteValueW, RegOpenKeyExW};
-        let mut hk = std::ptr::null_mut();
-        let path = win::z(&win::w(STORE_KEY));
-        // SAFETY: open for reading and deleting a value; closed by `Key`.
-        if unsafe { RegOpenKeyExW(HKEY_LOCAL_MACHINE, path.as_ptr(), 0, KEY_READ | KEY_SET_VALUE, &mut hk) } != 0 {
-            return None;
-        }
-        let key = Key(hk);
+        use windows_sys::Win32::System::Registry::{KEY_SET_VALUE, RegDeleteValueW};
+        let key = store_key(KEY_SET_VALUE).ok().flatten()?;
         let value = key.text_units(&win::w(name)).map(|u| win::lossy(&u)).filter(|t| t.chars().count() <= RECORD_CAP)?;
         let n = win::z(&win::w(name));
         // SAFETY: a NUL-terminated value name on our key.
         (unsafe { RegDeleteValueW(key.0, n.as_ptr()) } == 0).then_some(value)
+    }
+
+    fn names(&self) -> Vec<String> {
+        store_key(0).ok().flatten().map(|k| k.value_names().into_iter().take(STORE_CAP + 64).map(|n| win::lossy(&n)).collect()).unwrap_or_default()
+    }
+}
+
+/// A dev-hooks build's store (live checks only, never shipped): the same records in a file of the
+/// dev home's own data folder, through the guard's own-folder writer. No dev exe has a route to
+/// the real key (pe.rs: its import table holds none of the registry writes).
+#[cfg(feature = "dev-hooks")]
+pub struct DevStore(pub PathBuf);
+
+#[cfg(feature = "dev-hooks")]
+impl DevStore {
+    const FILE: &'static str = "dev-admin-store.json";
+
+    fn read(&self) -> std::collections::BTreeMap<String, String> {
+        guard::own_folder(&self.0, &[], false).ok().and_then(|f| f.read_capped(Self::FILE, 1 << 20).ok()).and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
+    }
+
+    fn write(&self, m: &std::collections::BTreeMap<String, String>) -> Result<(), u32> {
+        let body = serde_json::to_vec_pretty(m).map_err(|_| windows_sys::Win32::Foundation::ERROR_INVALID_DATA)?;
+        let f = guard::own_folder(&self.0, &[], true).map_err(|_| windows_sys::Win32::Foundation::ERROR_ACCESS_DENIED)?;
+        f.write(Self::FILE, &body, true).map_err(|_| windows_sys::Win32::Foundation::ERROR_WRITE_FAULT)
+    }
+}
+
+#[cfg(feature = "dev-hooks")]
+impl AdminStore for DevStore {
+    fn trusted(&self) -> Result<(), &'static str> {
+        Ok(())
+    }
+    fn put(&self, name: &str, value: &str) -> Result<(), u32> {
+        let mut m = self.read();
+        m.insert(name.into(), value.into());
+        self.write(&m)
+    }
+    fn get(&self, name: &str) -> Option<String> {
+        self.read().get(name).cloned()
+    }
+    fn take(&self, name: &str) -> Option<String> {
+        let mut m = self.read();
+        let v = m.remove(name)?;
+        self.write(&m).ok().map(|_| v)
+    }
+    fn names(&self) -> Vec<String> {
+        self.read().into_keys().collect()
+    }
+}
+
+/// The store a build uses: the real key, or a dev-hooks build's dev home (`DevStore`).
+fn real_store(state: &Path) -> Box<dyn AdminStore> {
+    #[cfg(feature = "dev-hooks")]
+    {
+        Box::new(DevStore(state.to_path_buf()))
+    }
+    #[cfg(not(feature = "dev-hooks"))]
+    {
+        let _ = state;
+        Box::new(HklmStore)
     }
 }
 
@@ -1207,12 +1391,13 @@ pub fn elevated_shell(s: &Services) -> bool {
     s.elevated != Some(false)
 }
 
-/// A pre-flight's binding record: `<SHA-256 of the file's bytes, hex>`.
+/// A pre-flight's binding record: `<SHA-256 of the file's bytes, hex> <made, ms>`.
 pub fn check_record(id: &str) -> String {
     format!("check-{id}")
 }
 
-/// A job's admin-side record: `<source serial> <source root id> <job folder serial> <job folder id>`.
+/// A job's admin-side record: `<source serial> <source root id> <job folder serial> <job folder id>
+/// <made, ms>`.
 pub fn job_record(id: &str) -> String {
     format!("job-{id}")
 }
@@ -1758,6 +1943,11 @@ pub fn execute(args: &[OsString], s: &Services) -> (String, i32) {
         // really there.)
         let reads = matches!(l, Line::Sources { .. } | Line::Check { .. } | Line::End { .. } | Line::Jobs { .. }) || (matches!(l, Line::Rescue { .. }) && by != Some("start"));
         let admin = reads && !s.dev_home_required && !state_off_pc && admin_reads(s);
+        // Every elevated command prunes the administrators' record (bindings of checks gone or
+        // expired, the oldest past the cap).
+        if !matches!(l, Line::Other) && !s.dev_home_required && !state_off_pc && elevated_shell(s) {
+            crate::companion_run::prune_store(s);
+        }
         match l {
             // Live checks only: a dev-hooks build never touches the real profile's folders.
             Line::Other => Outcome { result: None, error: None },
@@ -2871,10 +3061,10 @@ fn check(source: &OsStr, to: &OsStr, w: CheckWant, s: &Services, call: &Call) ->
                             // The elevated-shell rule: a check made here is bound in the admin-only
                             // store, or an unelevated program could rewrite which source an
                             // elevated run reads and where it writes it.
-                            let tied = elevated_shell(s).then(|| s.store.put(&check_record(&i), &sha).is_ok());
+                            let tied = elevated_shell(s).then(|| s.store.put(&check_record(&i), &format!("{sha} {}", win::now_ms())).is_ok());
                             if let Some((_, J::Str(sum))) = fields.iter_mut().find(|(k, _)| k == "summary") {
                                 match tied {
-                                    Some(false) => sum.push_str(&format!(" Saved as check {i}, but it could not be bound in VibeRescue's administrators' record, so this elevated shell cannot run it (check_unbound).")),
+                                    Some(false) => sum.push_str(&format!(" Saved as check {i}, but it could not be bound in VibeRescue's administrators' record (or that record is not admin-only), so this elevated shell cannot run it (check_unbound).")),
                                     _ => sum.push_str(&format!(" Saved as check {i}: run {i} starts this rescue (for a day).")),
                                 }
                             }

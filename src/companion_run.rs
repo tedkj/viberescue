@@ -2149,6 +2149,9 @@ pub fn run(s: &Services, protected: &Protected, check_id: &str, want: &Want, hoo
         Ok(job) => {
             let (end, n, job) = drive(s, protected, job, want, hooks);
             pause_point("ended");
+            if end == End::Finished {
+                forget_record(s, &job.meta.id);
+            }
             answer(end, &n, &job, Some(check_id), want, started)
         }
         Err(f) => core::Outcome::fail(f),
@@ -2173,7 +2176,11 @@ fn ready_run(s: &Services, protected: &Protected, check_id: &str, want: &Want) -
     // program can choose which source an elevated run reads or where it writes it.
     let elevated = comp::elevated_shell(s);
     let sha = win::hex(&crate::hash::sha256(&bytes));
-    if elevated && s.store.get(&comp::check_record(check_id)).as_deref() != Some(sha.as_str()) {
+    if elevated && let Err(w) = s.store.trusted() {
+        return Err(refused("This shell is elevated and VibeRescue's administrators-only record is not admin-only (its owner or who may write it), so nothing was done.", w));
+    }
+    let bound_sha = |r: Option<String>| r.and_then(|r| r.split(' ').next().map(str::to_string));
+    if elevated && bound_sha(s.store.get(&comp::check_record(check_id))).as_deref() != Some(sha.as_str()) {
         return Err(refused("This shell is elevated and that check is not one an elevated shell bound (made without administrator rights, or its file changed since), so nothing was done: check again from this elevated shell.", "check_unbound"));
     }
     let file: CheckFile = serde_json::from_slice(&bytes).map_err(|_| refused("The saved check is not in shape, so nothing was done.", "damaged"))?;
@@ -2242,7 +2249,7 @@ fn ready_run(s: &Services, protected: &Protected, check_id: &str, want: &Want) -
     g.done.store(true, Ordering::SeqCst);
     let (src_now, disk_lock, dest_now) = r?;
     // The binding is used up once everything is judged again (a check starts one rescue).
-    if elevated && s.store.take(&comp::check_record(check_id)).as_deref() != Some(sha.as_str()) {
+    if elevated && bound_sha(s.store.take(&comp::check_record(check_id))).as_deref() != Some(sha.as_str()) {
         return Err(refused("This shell is elevated and that check's binding could not be used, so nothing was done: check again from this elevated shell.", "check_unbound"));
     }
     start_job(s, src_now, disk_lock, dest_now, checks, check_id, left_over)
@@ -2359,8 +2366,26 @@ fn start_job(s: &Services, src: SourceNow, disk_lock: comp::DiskLock, dest: Dest
     let (folder_name, job_h) = make_job_folder(dest_handle, &name, &id, &nonce).map_err(|e| Failure::new("io", "The rescue's folder could not be made on the destination, so nothing was copied.").with_detail(crate::host::error_text(e)))?;
     let job_dir = win::join(&dest_root, &win::w(&folder_name));
     // The claim names the folder it made, so a run that takes the check again can clear it.
-    if let Some(fid) = win::handle_ident(&job_h) {
+    let fid = win::handle_ident(&job_h);
+    if let Some(fid) = fid {
         let _ = checks.write(&format!("{check_id}.mark"), format!("claimed {id} {nonce} {} {}\n", win::units_hex(&win::w(&folder_name)), win::hex(&fid.id)).as_bytes(), true);
+    }
+    // The elevated-shell rule: an elevated run keeps the job's source and job folder identities in
+    // the administrators-only record, which an elevated resume or end proves both against (the job
+    // file alone, writable by any program of the account, never decides them). Not kept: nothing
+    // is copied, and the job folder (its marker alone) goes again by handle, as a claim clears it.
+    if comp::elevated_shell(s) {
+        let kept = fid.filter(win::Ident::known).and_then(|f| {
+            let rec = format!("{} {} {} {} {}", src.facts.local.ident.serial, win::hex(&src.facts.local.ident.id), f.serial, win::hex(&f.id), win::now_ms());
+            s.store.put(&comp::job_record(&id), &rec).err()
+        });
+        if fid.is_none_or(|f| !f.known()) || kept.is_some() {
+            drop(job_h);
+            if let Some(f) = fid {
+                clear_left_over(dest_handle, &id, &ClaimedFolder { name: win::w(&folder_name), nonce: nonce.clone(), id: f.id });
+            }
+            return Err(Failure::new("io", "The job's record could not be kept in VibeRescue's administrators-only record, so nothing was copied (the job folder just made went again).").with_state("records").with_detail(kept.map(crate::host::error_text).unwrap_or_default()));
+        }
     }
     pause_point("folder");
     let root = src.facts.local.final_path.clone();
@@ -2398,14 +2423,6 @@ fn start_job(s: &Services, src: SourceNow, disk_lock: comp::DiskLock, dest: Dest
     let held = HeldDest::new(job_h, job_dir, &meta, HashSet::new(), placed).map_err(|e| Failure::new("io", "The rescue's folder could not be held, so nothing was copied.").with_detail(crate::host::error_text(e)))?;
     // The job folder now pins the destination folder: the walk lets go of its own hold.
     drop(dest);
-    // The elevated-shell rule: an elevated run keeps the job's source and job folder identities in
-    // the administrators-only record, which an elevated resume or end proves both against (the job
-    // file alone, writable by any program of the account, never decides them). Not kept: nothing
-    // is copied.
-    if comp::elevated_shell(s) {
-        let rec = format!("{} {} {} {}", src.facts.local.ident.serial, win::hex(&src.facts.local.ident.id), held.0.ident.serial, win::hex(&held.0.ident.id));
-        s.store.put(&comp::job_record(&id), &rec).map_err(|e| Failure::new("io", "The job's record could not be kept in VibeRescue's administrators-only record, so nothing was copied.").with_state("records").with_detail(crate::host::error_text(e)))?;
-    }
     let source = Arc::new(HeldSource::new(root, src.facts.local.ident)?);
     let records = records_of(&state_folder, &s.folders.state, &held, &id, (files, files_id), (log, log_id), placed_id, None);
     Ok(Job { meta, kind: src.kind, source, dest: held, state: state_folder, lock, replay: None, records: Some(records), kept: 0, by_size: 0, mark: Some((checks, check_id.to_string())), _disk: disk_lock, resumed: None })
@@ -2483,6 +2500,9 @@ pub fn resume(s: &Services, protected: &Protected, job_id: &str, want: &Want, ho
         Ok(job) => {
             let (end, n, job) = drive(s, protected, job, want, hooks);
             pause_point("ended");
+            if end == End::Finished {
+                forget_record(s, &job.meta.id);
+            }
             answer(end, &n, &job, None, want, started)
         }
         Err(f) => core::Outcome::fail(f),
@@ -2524,10 +2544,13 @@ fn ready_resume(s: &Services, protected: &Protected, job_id: &str, skip_denied: 
     // command line started and recorded where no unelevated program can write (its source's and
     // job folder's identities, proved again below); never on the job file's word alone.
     let admin_record: Option<(u64, String, u64, String)> = if comp::elevated_shell(s) {
+        if let Err(w) = s.store.trusted() {
+            return Err(refused("This shell is elevated and VibeRescue's administrators-only record is not admin-only (its owner or who may write it), so nothing was done.", w));
+        }
         let rec = s.store.get(&comp::job_record(job_id)).and_then(|r| {
             let f: Vec<&str> = r.split(' ').collect();
             match f.as_slice() {
-                [a, b, c, d] => Some((a.parse().ok()?, b.to_string(), c.parse().ok()?, d.to_string())),
+                [a, b, c, d] | [a, b, c, d, _] => Some((a.parse().ok()?, b.to_string(), c.parse().ok()?, d.to_string())),
                 _ => None,
             }
         });
@@ -2701,6 +2724,48 @@ fn ready_resume(s: &Services, protected: &Protected, job_id: &str, skip_denied: 
     Ok(Job { meta: meta.clone(), kind: meta.kind, source, dest: held, state: state_folder, lock, replay: Some(replay), records: Some(records), kept, by_size, mark: None, _disk: disk_lock, resumed: Some(resumed) })
 }
 
+// ---------- the administrators-only record: its prune ----------
+
+/// A job's admin-side record dropped: an elevated command finished, ended, forgot or deleted the
+/// job (its identities name nothing to resume any more).
+fn forget_record(s: &Services, job: &str) {
+    if comp::elevated_shell(s) && s.store.trusted().is_ok() {
+        let _ = s.store.take(&comp::job_record(job));
+    }
+}
+
+/// Every elevated command's prune of the administrators-only record (RESCUEP-N-4): a check's
+/// binding whose pre-flight is gone (or its id not a check's) or older than a check lives, and
+/// past `STORE_CAP` records the oldest first (a record that tells no time counts as oldest). A
+/// store that is not admin-only is left alone (nothing read from it is used either).
+pub fn prune_store(s: &Services) {
+    if s.store.trusted().is_err() {
+        return;
+    }
+    let checks = guard::own_folder(&s.folders.state, &[CHECKS], false).ok();
+    let now = win::now_ms();
+    let mut aged: Vec<(u64, String)> = Vec::new();
+    for name in s.store.names() {
+        let Some(value) = s.store.get(&name) else { continue };
+        let ms = value.split(' ').next_back().and_then(|x| x.parse::<u64>().ok()).unwrap_or(0);
+        if let Some(id) = name.strip_prefix("check-") {
+            let gone = !is_check_id(id) || checks.as_ref().is_none_or(|f| matches!(f.read_capped(&format!("{id}.json"), CHECK_CAP), Err(guard::ReadRefusal::Missing)));
+            if gone || now.saturating_sub(ms) > CHECK_TTL_MS {
+                let _ = s.store.take(&name);
+                continue;
+            }
+        }
+        aged.push((ms, name));
+    }
+    if aged.len() > comp::STORE_CAP {
+        aged.sort();
+        let extra = aged.len() - comp::STORE_CAP;
+        for (_, name) in aged.into_iter().take(extra) {
+            let _ = s.store.take(&name);
+        }
+    }
+}
+
 // ---------- end, forget, delete-job: the window's Stop, Forget it and Delete ----------
 
 /// `end <job>`: the window's Stop, for a job that waits. The job is made ready exactly as a resume
@@ -2748,6 +2813,9 @@ pub fn end(s: &Services, protected: &Protected, job_id: &str, disks_differ: bool
         "folder" => win::lossy(&win::plain(&job.meta.dest_dir())),
     };
     let ok = stopped.is_some() && saved;
+    if ok {
+        forget_record(s, &id);
+    }
     let summary = if ok {
         format!("The rescue {id} was ended as the window's Stop ends it: {} unfinished part{} removed; what was copied stays.", crate::fmt::count(removed), if removed == 1 { "" } else { "s" })
     } else {
@@ -2837,6 +2905,7 @@ pub fn forget(s: &Services, job_id: &str) -> core::Outcome<J> {
         let body = serde_json::to_vec_pretty(&meta).map_err(|_| Failure::new("io", "The job's file could not be written."))?;
         folder.write(&format!("rescue-{job_id}.json"), &body, true).map_err(|e| Failure::new("io", "The job's file could not be saved as stopped, so nothing was deleted.").with_state("records").with_detail(e.word().to_string()))?;
         let (gone, left) = drop_records(&folder, job_id);
+        forget_record(s, job_id);
         let summary = if left == 0 {
             format!("The rescue {job_id} was forgotten: it is saved as stopped and {gone} of its record files went; nothing on the destination was touched.")
         } else {
@@ -2871,6 +2940,7 @@ pub fn drop_job(s: &Services, job_id: &str) -> core::Outcome<J> {
             return Err(Failure::new("io", "The job's file could not be deleted (not a plain file of VibeRescue's own), so nothing was deleted.").with_state("records"));
         }
         let (gone, left) = drop_records(&folder, job_id);
+        forget_record(s, job_id);
         let mut summary = format!("The rescue {job_id}'s job file was deleted{}; nothing copied was touched.", if gone == 0 { String::new() } else { format!(", with {gone} record file{}", if gone == 1 { "" } else { "s" }) });
         if left > 0 {
             summary.push_str(&format!(" {left} record file{} could not be deleted (not a plain file of VibeRescue's own).", if left == 1 { "" } else { "s" }));
