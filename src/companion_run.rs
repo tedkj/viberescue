@@ -8,12 +8,23 @@
 //! THE RUN IS THE WINDOW'S RUN. The copy is the engine's own (`engine::start`: the reader with its
 //! watchdog and per-read limits, pass 1 and pass 2, the writer that writes each file to its part,
 //! reads it back from the destination and renames it into place never over another name, the
-//! skip log and the job's record `rescue-<id>.json/.files/.log` in the window's own formats), run
-//! unelevated: no backup privilege, no helper (`Patient::start_helper` is declined), no raw
-//! volume access. What this account cannot read is logged as the window logs it (`denied` per
-//! item) and counted (`needs_admin`). The window can show and resume a job this command line
-//! started, and this command line resumes a job the window started unelevated when its lock shows
-//! that nobody holds it; a job started elevated (`helper`) stays the window's (`window_admin`).
+//! skip log and the job's record `rescue-<id>.json/.files/.log` in the window's own formats): no
+//! helper (`Patient::start_helper` is declined), no raw volume access; in a shell the person
+//! already elevated, the token's backup privilege is on (`companion::admin_reads`) and the
+//! source's by-handle opens (backup intent) read what the window's helper opens for the window.
+//! What this shell cannot read is logged as the window logs it (`denied` per item) and counted
+//! (`needs_admin`). The window can show and resume a job this command line started, and this
+//! command line resumes a job the window started when its lock shows that nobody holds it; a job
+//! started elevated (`helper`) only from an elevated shell (`window_admin` otherwise).
+//!
+//! END, FORGET, DELETE: `end <job>` is the window's Stop: the job prepared exactly as a resume
+//! (everything proved again), the engine started on it and stopped at once (`ctl.stop`), so the
+//! engine's own close deletes the parts of unfinished files through `HeldDest` (this job's
+//! pattern, named by its record) and saves the job stopped, and its records go by handle.
+//! `forget <job>` is the window's Forget it: the job file saved stopped by the data folder's
+//! handle, its record files deleted by handle (`delete_plain`), nothing on any disk touched.
+//! `delete-job <job>` is the window's Delete: the job's file and records, by handle, under the
+//! job's lock (one still saying unfinished too, once nothing holds it: the crash case).
 //! The source gets no read beyond the window's own run: no pre-hash, no second pass of its own,
 //! no verify by reading the source again (the engine verifies by reading the DESTINATION back).
 //!
@@ -22,15 +33,20 @@
 //! path with its volume serial and root id, its kind, the walked destination folder with its
 //! identity, and the size counted. `run <check id>` reads it capped, checks its shape and its age
 //! (24 hours) and its PC, and trusts nothing else in it: the source and the destination are
-//! walked again from their drives, every refusal of `check` is judged again (the same disk, the
-//! Windows volume, a cloud folder, inside the source or holding it, the app's own folders, a
-//! network drive, the disk VibeRescue runs from), the free space measured again, and the source's
-//! and destination's identities compared with the check's (`changed` otherwise). A check is used
+//! walked again from their drives, every refusal of `check` is judged again (the same disk, a
+//! cloud placeholder on the way, inside the source or holding it, the app's own folders, a source
+//! on a network drive, the disk VibeRescue runs from, disks Windows cannot tell apart unless the
+//! check bound `--disks-differ`), the free space measured again, and the source's and
+//! destination's identities (and a network destination's share) compared with the check's
+//! (`changed` otherwise). A check is used
 //! once: its mark (`<id>.mark`, no-replace) says `claimed <job>` before anything is made and
 //! `started <job>` once the job's record is on disk; a claim whose job never got a record (the
 //! command was killed first) is proved so and armed again.
 //!
-//! THE DESTINATION, BY HANDLE. The job folder is made inside the walked destination folder by
+//! THE DESTINATION, BY HANDLE. A local destination is walked by the guard (`guard::walk`); one on
+//! a drive letter mapped to a share (or a share a window job saved) by `net_walk`: the share's
+//! root opened, every folder below it opened relative to the one above, as itself (a link refused).
+//! The job folder is made inside the walked destination folder by
 //! that folder's handle (never through a link), held for the whole run with no delete sharing (it
 //! cannot be renamed, removed or swapped meanwhile, nor can any folder above it), and made
 //! non-empty at once (the job's marker is written first). Every folder, part, sidecar, rename and
@@ -155,6 +171,11 @@ pub struct CheckFile {
     pub source: CheckSource,
     pub dest: CheckDest,
     pub size: CheckSize,
+    /// The caller stated the disks differ where Windows could not tell (`check --disks-differ`,
+    /// the window's Start anyway), and the check saw them unproven. A pre-flight from before this
+    /// field: false.
+    #[serde(default)]
+    pub disks_differ: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -177,6 +198,10 @@ pub struct CheckDest {
     /// Its volume serial and file id (hex).
     pub serial: u64,
     pub id: String,
+    /// A destination on a drive letter mapped to a share: the share it led to (its units as hex);
+    /// "" for a local one. The run refuses `changed` when the letter leads elsewhere now.
+    #[serde(default)]
+    pub unc: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -216,8 +241,9 @@ fn kind_of_word(w: &str) -> Option<SourceKind> {
 }
 
 /// Saves a pre-flight under a new id in the jobs folder's `checks`, held as itself (no-replace;
-/// pre-flights over 30 days old pruned first). The id, or the guard's word for why not.
-pub fn save_check(state_dir: &Path, mut f: CheckFile) -> Result<String, &'static str> {
+/// pre-flights over 30 days old pruned first). The id and the SHA-256 of the exact bytes written
+/// (what an elevated shell binds), or the guard's word for why not.
+pub fn save_check(state_dir: &Path, mut f: CheckFile) -> Result<(String, String), &'static str> {
     let folder = guard::own_folder(state_dir, &[CHECKS], true).map_err(|r| r.word())?;
     // A check whose mark names a job that still has its job file is kept however old: it is the
     // record that this command line started the job (R-4: its placed record must then be there).
@@ -236,7 +262,7 @@ pub fn save_check(state_dir: &Path, mut f: CheckFile) -> Result<String, &'static
         f.id = win::hex(&win::random16()[..8]);
         let body = serde_json::to_vec_pretty(&f).map_err(|_| "io")?;
         match folder.write(&format!("{}.json", f.id), &body, false) {
-            Ok(()) => return Ok(f.id),
+            Ok(()) => return Ok((f.id, win::hex(&crate::hash::sha256(&body)))),
             Err(guard::AtError::Exists) => continue,
             Err(e) => return Err(e.word()),
         }
@@ -435,8 +461,11 @@ struct Inner {
     /// The job folder's verbatim path as the job's record has it (the engine joins its names on).
     job_path: Vec<u16>,
     ident: win::Ident,
-    /// Where it was when it was held (GUID form).
+    /// Where it was when it was held (GUID form; on a share, which has no volume GUID, the
+    /// share's own form `\\?\UNC\server\share\...`).
     final_path: Vec<u16>,
+    /// `final_path` is in GUID form (a local volume).
+    guid_form: bool,
     id: String,
     /// `.<6 hex>.vrpart` and `.<6 hex>.vrsums`, upper-cased.
     part_ext: String,
@@ -465,7 +494,9 @@ impl HeldDest {
     fn new(job: win::Handle, job_path: Vec<u16>, meta: &Meta, listed: HashSet<String>, placed: std::fs::File) -> Result<HeldDest, u32> {
         plain_folder(&job)?;
         let ident = win::handle_ident(&job).filter(|i| i.known()).ok_or(ERROR_ACCESS_DENIED)?;
-        let final_path = win::final_path(&job, true).ok_or_else(win::last_error)?;
+        // A share has no volume GUID: its own form is the place it is proved at.
+        let guid_form = win::final_path(&job, true).is_some();
+        let final_path = win::final_path(&job, guid_form).ok_or_else(win::last_error)?;
         let (fs, sector) = volume_facts(&job);
         let short = meta.short().to_ascii_uppercase();
         Ok(HeldDest(Arc::new(Inner {
@@ -473,6 +504,7 @@ impl HeldDest {
             job_path,
             ident,
             final_path,
+            guid_form,
             id: meta.id.clone(),
             part_ext: format!(".{short}.VRPART"),
             sums_ext: format!(".{short}.VRSUMS"),
@@ -543,7 +575,7 @@ impl Inner {
         let ok = !self.lost.load(Ordering::SeqCst)
             && ident_of(self.job.0).is_some_and(|i| i == self.ident)
             && standard_of(self.job.0).is_some_and(|(_, deleting, _)| !deleting)
-            && win::final_path(&self.job, true).is_some_and(|p| p == self.final_path);
+            && win::final_path(&self.job, self.guid_form).is_some_and(|p| p == self.final_path);
         if ok {
             Ok(())
         } else {
@@ -1436,14 +1468,42 @@ struct SourceNow {
     kind: SourceKind,
 }
 
+/// How the destination folder is held while the job folder is made or found in it.
+enum DestHeld {
+    /// A local folder, walked and held by the guard.
+    Walk(guard::Walked),
+    /// A folder on a share (or a share's drive letter), walked by handle (`net_walk`).
+    Net(win::Handle),
+}
+
 /// The destination walked again and judged.
 struct DestNow {
-    walked: guard::Walked,
-    /// Its walked path's units (`\\?\X:\...`).
+    held: DestHeld,
+    /// Its walked path's units (`\\?\X:\...`, or `\\?\UNC\server\share\...` for a saved share).
     path: Vec<u16>,
-    place: identity::Local,
+    /// Where it lives: a local volume, or another machine's share (`companion::net_place`).
+    place: Place,
     free: Option<u64>,
     disk: (String, String),
+    /// The share it leads to (a network destination), else None.
+    unc: Option<Vec<u16>>,
+    /// Windows cannot tell the two disks apart and the caller said they differ.
+    unproven: bool,
+}
+
+impl DestNow {
+    /// The held destination folder's handle.
+    fn handle(&self) -> Option<HANDLE> {
+        match &self.held {
+            DestHeld::Walk(w) => w.folder().map(|h| std::os::windows::io::AsRawHandle::as_raw_handle(h) as HANDLE),
+            DestHeld::Net(h) => Some(h.0),
+        }
+    }
+
+    /// The held destination folder's identity.
+    fn ident(&self) -> Option<win::Ident> {
+        self.handle().and_then(ident_of)
+    }
 }
 
 fn refused(sentence: &'static str, state: &'static str) -> Failure {
@@ -1460,6 +1520,43 @@ fn checked_units(units: &[u16]) -> Option<Checked> {
         return None;
     }
     guard::check_path(&PathBuf::from(OsString::from_wide(units)), Path::new(""), &Strict).ok()
+}
+
+/// The one server a job the window saved on a share may lead to (F13: a place the person saved),
+/// for the path rule; no session table is asked.
+struct SavedShare(String);
+
+impl guard::Places for SavedShare {
+    fn remembered(&self) -> Vec<String> {
+        vec![self.0.clone()]
+    }
+    fn connected(&self) -> Vec<String> {
+        Vec::new()
+    }
+}
+
+/// A job's destination root as a checked path: a drive path as any other, or a share path
+/// (`\\?\UNC\server\share\...`, the window saves a share the person picked so) by the path rule
+/// with exactly that one server known: the job's own saved place (F13), never a server from
+/// anywhere else; device and server forms stay refused by the rule.
+fn dest_root(units: &[u16]) -> Option<Checked> {
+    use std::os::windows::ffi::OsStringExt;
+    if let Some(c) = checked_units(units) {
+        return Some(c);
+    }
+    let (server, _) = identity::unc_parts(units)?;
+    guard::check_path(&PathBuf::from(OsString::from_wide(&win::plain(units))), Path::new(""), &SavedShare(server)).ok()
+}
+
+/// The destination found is the one the job started on, as the window's `check_dest_again` asks:
+/// a local volume by its serial and GUID name (and no share saved), a share by its UNC path (and
+/// no volume saved).
+fn same_dest(meta: &Meta, now: &DestNow) -> bool {
+    let d = &meta.dest;
+    match &now.place {
+        Place::Local(l) => d.unc.is_empty() && (d.serial == 0 || l.ident.serial == d.serial) && (d.guid.is_empty() || win::lossy(&l.guid).eq_ignore_ascii_case(&d.guid)),
+        Place::Remote { unc, .. } => d.serial == 0 && d.guid.is_empty() && (d.unc.is_empty() || win::lossy(unc).eq_ignore_ascii_case(&d.unc)),
+    }
 }
 
 /// The source at `path` (a checked verbatim drive path) walked from its drive, judged by the
@@ -1496,7 +1593,7 @@ fn judge_source(s: &Services, src: &Checked, g: &Arc<Guard>) -> Result<(SourceNo
         return Err(comp::source_step_failure(comp::StepFail::Link, &src.shown()));
     }
     if facts.denied {
-        return Err(refused("The source belongs to another user: reading it needs administrator rights, which this command line never asks for, so nothing was copied.", "needs_admin").with_path(&src.shown()));
+        return Err(refused("The source belongs to another user: reading it needs administrator rights, which this shell does not have (the command line never asks for them), so nothing was copied.", "needs_admin").with_path(&src.shown()));
     }
     let kind = comp::kind_of(&walked.path, &facts);
     if kind == SourceKind::Profile {
@@ -1508,16 +1605,23 @@ fn judge_source(s: &Services, src: &Checked, g: &Arc<Guard>) -> Result<(SourceNo
 
 /// The destination folder at `dst` walked again from its drive (a junction onto a local disk
 /// judged by its target, a symbolic link refused) and judged as `check` judges it. The walk holds
-/// the folder until the job folder is made in it.
-fn judge_dest(s: &Services, call_protected: &Protected, dst: &Checked, src: &SourceNow, g: &Arc<Guard>) -> Result<DestNow, Failure> {
+/// the folder until the job folder is made in it. A destination on a share's drive letter (or a
+/// share a window job saved) goes to `judge_net_dest`. `unproven_ok`: disks Windows cannot tell
+/// apart pass (the caller's statement, bound in the check or the job).
+fn judge_dest(s: &Services, call_protected: &Protected, dst: &Checked, src: &SourceNow, g: &Arc<Guard>, unproven_ok: bool) -> Result<DestNow, Failure> {
     use std::os::windows::ffi::OsStrExt;
     let disk = &*s.disk;
+    if (disk.network)(&comp::units(dst)) {
+        return judge_net_dest(s, dst, src, g, unproven_ok);
+    }
     let vols = (disk.volumes)();
-    let vol = comp::listed(&vols, comp::letter_of(dst), &*disk.drive_type, "--to", &dst.shown())?;
+    // A local destination is on a drive of the window's fresh list (one that did not answer, or
+    // is no fixed or removable disk, is refused).
+    comp::listed(&vols, comp::letter_of(dst), &*disk.drive_type, "--to", &dst.shown())?;
     let walked = guard::walk(dst, guard::WalkRules { junctions: true, ..guard::WalkRules::default() }).map_err(|r| match r {
         guard::WalkRefusal::Missing { .. } => Failure::new("not_found", "There is no folder at the destination path.").with_path(&dst.shown()),
         guard::WalkRefusal::Link => refused("The destination path goes through a link that is not a junction onto this PC's own disk, which is never followed, so nothing was copied.", "dest_link").with_path(&dst.shown()),
-        guard::WalkRefusal::Placeholder => refused("The destination is in a cloud-synced folder, so nothing was copied.", "cloud_folder").with_path(&dst.shown()),
+        guard::WalkRefusal::Placeholder => refused("The destination goes through a cloud folder whose contents are not on this disk (a placeholder, never opened), so nothing was copied.", "cloud_folder").with_path(&dst.shown()),
         guard::WalkRefusal::NotAFolder => refused("The destination is a file, not a folder, so nothing was copied.", "dest_not_folder").with_path(&dst.shown()),
         w => Failure::refused("The destination could not be walked to tell what is there, so nothing was copied.", w.word()).with_path(&dst.shown()),
     })?;
@@ -1526,10 +1630,8 @@ fn judge_dest(s: &Services, call_protected: &Protected, dst: &Checked, src: &Sou
     }
     let path: Vec<u16> = walked.as_path().as_os_str().encode_wide().collect();
     let found = guard::check_path(walked.as_path(), Path::new(""), &Strict).map_err(|_| refused("The destination could not be judged, so nothing was copied.", "dest_unknown"))?;
-    // Cloud-synced: in a sync root this PC knows, or Google Drive's own volume.
-    if comp::inside_any(&found.shown(), &(disk.cloud_roots)()) || vol.label.trim().eq_ignore_ascii_case("Google Drive") {
-        return Err(refused("The destination is in a cloud-synced folder, which would upload the customer's files and sign-ins, so nothing was copied.", "cloud_folder").with_path(&dst.shown()));
-    }
+    // A cloud-synced folder (a sync root, Google Drive's own volume) and the Windows volume are
+    // the window's to take: the check said them as warnings (`cloud_synced`, `system_volume`).
     let probe = |c: &Checked| (disk.probe)(c);
     if let Err(r) = guard::check_output_folder(&found, call_protected, &probe) {
         return Err(Failure::refused("The destination is a folder VibeRescue may not write a rescue into, so nothing was copied.", match r.word() {
@@ -1551,25 +1653,104 @@ fn judge_dest(s: &Services, call_protected: &Protected, dst: &Checked, src: &Sou
         return Err(refused("The destination path goes through a link, which is never followed, so nothing was copied.", "dest_link").with_path(&dst.shown()));
     }
     let lifted = comp::dev_any_disk(&[&path, &src.path]);
-    if !lifted && (disk.windows_volume)().is_some_and(|w| comp::same_guid(&w, &place.guid)) {
-        return Err(refused("The destination is on the volume Windows runs from, which a rescue could fill to the last byte, so nothing was copied.", "system_volume").with_path(&dst.shown()));
-    }
     if identity::inside(&path, &src.path) || identity::inside(&place.final_path, &src.facts.local.final_path) {
         return Err(refused("The destination is inside the source, so nothing was copied.", "inside_source").with_path(&dst.shown()));
     }
     if identity::inside(&src.path, &path) || identity::inside(&src.facts.local.final_path, &place.final_path) {
         return Err(refused("The destination holds the source, so nothing was copied.", "holds_source").with_path(&dst.shown()));
     }
-    if !lifted {
-        match (disk.pair)(&src.facts.local, &Place::Local(place.clone())) {
-            Verdict::Refused(_) => return Err(refused("The destination is on the same disk as the source, so nothing was copied.", "same_disk").with_path(&dst.shown())),
-            Verdict::Unproven { .. } => return Err(refused("Windows cannot tell the two disks apart; only VibeRescue's window may go on after asking, so nothing was copied.", "needs_window").with_path(&dst.shown())),
-            Verdict::Ok { .. } => {}
-        }
-    }
+    let unproven = if lifted { false } else { pair_judged(&(disk.pair)(&src.facts.local, &Place::Local(place.clone())), unproven_ok, &dst.shown())? };
     let free = world.free(&path);
     let disk_id = world.disk_info(&place.guid);
-    Ok(DestNow { walked, path, place, free, disk: disk_id })
+    Ok(DestNow { held: DestHeld::Walk(walked), path, place: Place::Local(place), free, disk: disk_id, unc: None, unproven })
+}
+
+/// The window's pair verdict at a run: a proven same disk refused; disks Windows cannot tell apart
+/// refused unless the caller's statement stands (`unproven_ok`); Ok(true) when that statement was
+/// needed (the job keeps it, as the window's meta keeps a Start anyway).
+fn pair_judged(v: &Verdict, unproven_ok: bool, shown: &Path) -> Result<bool, Failure> {
+    match v {
+        Verdict::Refused(_) => Err(refused("The destination is on the same disk as the source, so nothing was copied.", "same_disk").with_path(shown)),
+        Verdict::Unproven { .. } if !unproven_ok => Err(refused("Windows cannot tell the two disks apart, and nobody said they differ (--disks-differ), so nothing was copied.", "unproven").with_path(shown)),
+        Verdict::Unproven { .. } => Ok(true),
+        Verdict::Ok { .. } => Ok(false),
+    }
+}
+
+/// The root of a network path and the folder names below it: `\\?\X:\` (a share's drive letter)
+/// or `\\?\UNC\server\share\`, each name one plain name.
+fn net_root(path: &[u16]) -> Option<(Vec<u16>, Vec<Vec<u16>>)> {
+    let starts = |p: &str| path.len() >= p.len() && win::lossy(&path[..p.encode_utf16().count()]).eq_ignore_ascii_case(p);
+    let root_len = if path.len() >= 7 && starts(r"\\?\") && path[5] == u16::from(b':') && path[6] == win::BACKSLASH && path[4] < 128 && (path[4] as u8).is_ascii_alphabetic() {
+        7
+    } else if starts(r"\\?\UNC\") {
+        // `\\?\UNC\server\share\`: past the server's and the share's names.
+        let mut seps = path.iter().enumerate().skip(8).filter(|(_, c)| **c == win::BACKSLASH).map(|(i, _)| i);
+        let first = seps.next()?;
+        match seps.next() {
+            Some(second) if second > first + 1 => second + 1,
+            None if path.len() > first + 1 => path.len(),
+            _ => return None,
+        }
+    } else {
+        return None;
+    };
+    let mut root = path[..root_len.min(path.len())].to_vec();
+    if root.last() != Some(&win::BACKSLASH) {
+        root.push(win::BACKSLASH);
+    }
+    let parts: Vec<Vec<u16>> = path.get(root_len..).unwrap_or(&[]).split(|&c| c == win::BACKSLASH).filter(|p| !p.is_empty()).map(<[u16]>::to_vec).collect();
+    parts.iter().all(|p| one_name(p)).then_some((root, parts))
+}
+
+/// A network destination folder walked BY HANDLE: the share's root opened as a folder
+/// (`Disk::open_root`), then every folder below it opened relative to the one above, one name at a
+/// time, as itself (`FILE_OPEN_REPARSE_POINT`: a link of any kind the server shows is refused,
+/// never followed), each a plain folder; the last one held with no delete sharing, as the guard's
+/// walk holds a local one. Windows' code on a refusal (`LINK_MET` for a link).
+fn net_walk(s: &Services, path: &[u16]) -> Result<win::Handle, u32> {
+    let (root, parts) = net_root(path).ok_or(windows_sys::Win32::Foundation::ERROR_BAD_PATHNAME)?;
+    let mut at = (s.disk.open_root)(&root)?;
+    plain_folder(&at)?;
+    for (i, p) in parts.iter().enumerate() {
+        let share = if i + 1 == parts.len() { PIN_SHARE } else { SHARE_ALL };
+        let (h, _) = nt_open(at.0, p, FOLDER_ACCESS, share, FILE_OPEN, FILE_DIRECTORY_FILE | FILE_OPEN_REPARSE_POINT | FILE_SYNCHRONOUS_IO_NONALERT).map_err(|e| if e == 267 { ERROR_DIRECTORY } else { e })?;
+        plain_folder(&h)?;
+        at = h;
+    }
+    Ok(at)
+}
+
+/// A destination on a share's drive letter, or on a share a window job saved, walked by handle
+/// (`net_walk`) and judged as far as a share can be: not inside VibeRescue's own folders (by the
+/// share's text, `companion::inside_by_share`); a share this PC serves judged as the local volume
+/// it serves, so the source's own disk through a share is the same disk (`companion::net_place`);
+/// the share it leads to kept for the binding. Nothing on the share is written here.
+fn judge_net_dest(s: &Services, dst: &Checked, src: &SourceNow, g: &Arc<Guard>, unproven_ok: bool) -> Result<DestNow, Failure> {
+    let disk = &*s.disk;
+    let path = comp::units(dst);
+    let shown = dst.shown();
+    if comp::inside_by_share(dst.as_path(), &s.folders.own, &comp::dos_target) {
+        return Err(refused("The destination is a folder VibeRescue may not write a rescue into, so nothing was copied.", "own_folder").with_path(&shown));
+    }
+    let held = net_walk(s, &path).map_err(|e| match e {
+        ERROR_FILE_NOT_FOUND | ERROR_PATH_NOT_FOUND => Failure::new("not_found", "There is no folder at the destination path.").with_path(&shown),
+        LINK_MET => refused("The destination path goes through a link, which is never followed, so nothing was copied.", "dest_link").with_path(&shown),
+        ERROR_DIRECTORY => refused("The destination is a file, not a folder, so nothing was copied.", "dest_not_folder").with_path(&shown),
+        e => refused("The destination did not answer, so nothing was copied.", "dest_not_answering").with_path(&shown).with_detail(crate::host::error_text(e)),
+    })?;
+    let ident = win::handle_ident(&held).unwrap_or_default();
+    let fs = volume_facts(&held).0;
+    let unc = (disk.unc_of)(&path);
+    let place = comp::net_place(disk, ident, fs, unc.clone()).map_err(|w| refused("The destination share's volume cannot be told apart from this PC's own (no volume serial, or this PC's share whose disk is not found), so nothing was copied.", w).with_path(&shown))?;
+    let unproven = if comp::dev_any_disk(&[&path, &src.path]) { false } else { pair_judged(&(disk.pair)(&src.facts.local, &place), unproven_ok, &shown)? };
+    let world = (disk.world)(g.clone(), Instant::now() + Duration::from_secs(3600));
+    let free = world.free(&path);
+    let disk_id = match &place {
+        Place::Local(l) => world.disk_info(&l.guid),
+        Place::Remote { .. } => (String::new(), String::new()),
+    };
+    Ok(DestNow { held: DestHeld::Net(held), path, place, free, disk: disk_id, unc: Some(unc.unwrap_or_default()), unproven })
 }
 
 // ---------- the run itself ----------
@@ -1583,6 +1764,11 @@ pub struct Want {
     pub private: bool,
     /// The foreground limit, or a day under `start`.
     pub max: Duration,
+    /// `resume --disks-differ`: the window's Resume anyway (disks it cannot tell apart now, a
+    /// destination disk under another hardware serial).
+    pub disks_differ: bool,
+    /// This run reads with the elevated shell's backup privilege (`companion::admin_reads`).
+    pub admin: bool,
 }
 
 /// What a run tells its caller as it goes (the background copy's run file).
@@ -1922,11 +2108,15 @@ fn answer(end: End, n: &Now, job: &Job, check: Option<&str>, want: &Want, starte
     if n.needs_admin > 0 {
         summary.push_str(&format!(" {} items need administrator rights to read and were not copied.", crate::fmt::count(n.needs_admin)));
     }
+    if want.admin {
+        summary.push_str(" Read with this elevated shell's backup privilege.");
+    }
     let mut fields = vec![
         ("state", J::from(state)),
         ("pause_reason", J::from(pause_reason)),
         ("job", job_o),
         ("check", J::from(check)),
+        ("backup_privilege", J::Bool(want.admin)),
         ("totals", totals),
     ];
     if let Some(r) = &job.resumed {
@@ -1978,6 +2168,14 @@ fn ready_run(s: &Services, protected: &Protected, check_id: &str, want: &Want) -
         guard::ReadRefusal::Missing => Failure::new("not_found", "No check of that id is saved on this PC."),
         r => Failure::refused("The saved check could not be read as a file of VibeRescue's own, so nothing was done.", r.word()),
     })?;
+    // The elevated-shell rule: in an elevated shell the check must be one this elevated shell made
+    // and bound (its exact bytes' SHA-256 in the administrators-only record), so no unelevated
+    // program can choose which source an elevated run reads or where it writes it.
+    let elevated = comp::elevated_shell(s);
+    let sha = win::hex(&crate::hash::sha256(&bytes));
+    if elevated && s.store.get(&comp::check_record(check_id)).as_deref() != Some(sha.as_str()) {
+        return Err(refused("This shell is elevated and that check is not one an elevated shell bound (made without administrator rights, or its file changed since), so nothing was done: check again from this elevated shell.", "check_unbound"));
+    }
     let file: CheckFile = serde_json::from_slice(&bytes).map_err(|_| refused("The saved check is not in shape, so nothing was done.", "damaged"))?;
     if file.format != CHECK_FORMAT || file.id != check_id {
         return Err(refused("The saved check is not in shape, so nothing was done.", "damaged"));
@@ -2009,7 +2207,9 @@ fn ready_run(s: &Services, protected: &Protected, check_id: &str, want: &Want) -
     let src = checked_units(&src_units).ok_or_else(|| refused("The saved check names a source path the path rule refuses, so nothing was done.", "damaged"))?;
     let dst = checked_units(&dst_units).ok_or_else(|| refused("The saved check names a destination path the path rule refuses, so nothing was done.", "damaged"))?;
     // Another user's profile possibly on the source: the caller says again it may be left out.
-    if (file.size.denied_folders > 0 || (!file.size.complete && kind_then == SourceKind::Volume)) && !want.skip_denied {
+    // (An elevated shell's backup privilege reads them; the run's own listings still stop it before
+    // its first file if one is refused anyway.)
+    if (file.size.denied_folders > 0 || (!file.size.complete && kind_then == SourceKind::Volume)) && !want.skip_denied && !want.admin {
         return Err(refused("The check found folders on the source this account may not read (another user's, maybe); say --skip-denied to rescue the rest without them.", "needs_skip_denied"));
     }
     // The source and the destination, judged again from their drives.
@@ -2021,10 +2221,15 @@ fn ready_run(s: &Services, protected: &Protected, check_id: &str, want: &Want) -
         if src_now.facts.local.ident.serial != file.source.serial || win::hex(&src_now.facts.local.ident.id) != file.source.root_id || src_now.kind != kind_then {
             return Err(refused("The source is not the folder the check judged (another disk at that letter, or it changed), so nothing was done: check again.", "changed"));
         }
-        let dest_now = judge_dest(s, protected, &dst, &src_now, &g)?;
-        let dest_id = dest_now.walked.folder().and_then(|h| ident_of(std::os::windows::io::AsRawHandle::as_raw_handle(h) as HANDLE));
+        let dest_now = judge_dest(s, protected, &dst, &src_now, &g, file.disks_differ)?;
+        let dest_id = dest_now.ident();
         if dest_id.is_none_or(|i| i.serial != file.dest.serial || win::hex(&i.id) != file.dest.id) {
             return Err(refused("The destination is not the folder the check judged (it was moved, swapped or remade), so nothing was done: check again.", "changed"));
+        }
+        // A share's drive letter must still lead to the share the check judged (and a local
+        // destination must still be local).
+        if dest_now.unc.as_deref().map(win::units_hex).unwrap_or_default() != file.dest.unc {
+            return Err(refused("The destination's drive letter does not lead to the share the check judged, so nothing was done: check again.", "changed"));
         }
         if let Some(free) = dest_now.free
             && file.size.complete
@@ -2036,6 +2241,10 @@ fn ready_run(s: &Services, protected: &Protected, check_id: &str, want: &Want) -
     })();
     g.done.store(true, Ordering::SeqCst);
     let (src_now, disk_lock, dest_now) = r?;
+    // The binding is used up once everything is judged again (a check starts one rescue).
+    if elevated && s.store.take(&comp::check_record(check_id)).as_deref() != Some(sha.as_str()) {
+        return Err(refused("This shell is elevated and that check's binding could not be used, so nothing was done: check again from this elevated shell.", "check_unbound"));
+    }
     start_job(s, src_now, disk_lock, dest_now, checks, check_id, left_over)
 }
 
@@ -2143,7 +2352,7 @@ fn start_job(s: &Services, src: SourceNow, disk_lock: comp::DiskLock, dest: Dest
     let name = crate::rescue::job_dir_name(&crate::rescue::today(), &short);
     let nonce = win::hex(&win::random16());
     let dest_root = dest.path.clone();
-    let dest_handle = dest.walked.folder().map(|h| std::os::windows::io::AsRawHandle::as_raw_handle(h) as HANDLE).ok_or_else(|| Failure::new("io", "The destination folder is not held, so nothing was done."))?;
+    let dest_handle = dest.handle().ok_or_else(|| Failure::new("io", "The destination folder is not held, so nothing was done."))?;
     if let Some((old_job, f)) = &left_over {
         clear_left_over(dest_handle, old_job, f);
     }
@@ -2168,17 +2377,35 @@ fn start_job(s: &Services, src: SourceNow, disk_lock: comp::DiskLock, dest: Dest
         letter: String::new(),
     };
     // Elevated (or unknown): the job is saved as one that needs administrator rights, so the
-    // window asks for them at a resume and this command line never resumes it.
+    // window asks for them at a resume and this command line resumes it only from an elevated
+    // shell (what it read with the backup privilege may need them again).
     let mut meta = crate::rescue::new_meta(src.kind, sm, &dest_root, &job_dir, id.clone(), nonce, s.elevated != Some(false));
     meta.pc = s.pc.clone();
     meta.settings = src.facts.settings;
-    meta.dest.serial = dest.place.ident.serial;
-    meta.dest.guid = win::lossy(&dest.place.guid);
-    meta.dest.disk_model = dest.disk.0.clone();
-    meta.dest.disk_serial = dest.disk.1.clone();
+    // The window's Start anyway, kept with the job (the check bound the caller's statement).
+    meta.dest.unproven = dest.unproven;
+    // The destination as the window's `prepare_start` keeps it: a local volume by its serial,
+    // GUID name and disk; another machine's share by its UNC path.
+    match &dest.place {
+        Place::Local(l) => {
+            meta.dest.serial = l.ident.serial;
+            meta.dest.guid = win::lossy(&l.guid);
+            meta.dest.disk_model = dest.disk.0.clone();
+            meta.dest.disk_serial = dest.disk.1.clone();
+        }
+        Place::Remote { unc, .. } => meta.dest.unc = win::lossy(unc),
+    }
     let held = HeldDest::new(job_h, job_dir, &meta, HashSet::new(), placed).map_err(|e| Failure::new("io", "The rescue's folder could not be held, so nothing was copied.").with_detail(crate::host::error_text(e)))?;
     // The job folder now pins the destination folder: the walk lets go of its own hold.
     drop(dest);
+    // The elevated-shell rule: an elevated run keeps the job's source and job folder identities in
+    // the administrators-only record, which an elevated resume or end proves both against (the job
+    // file alone, writable by any program of the account, never decides them). Not kept: nothing
+    // is copied.
+    if comp::elevated_shell(s) {
+        let rec = format!("{} {} {} {}", src.facts.local.ident.serial, win::hex(&src.facts.local.ident.id), held.0.ident.serial, win::hex(&held.0.ident.id));
+        s.store.put(&comp::job_record(&id), &rec).map_err(|e| Failure::new("io", "The job's record could not be kept in VibeRescue's administrators-only record, so nothing was copied.").with_state("records").with_detail(crate::host::error_text(e)))?;
+    }
     let source = Arc::new(HeldSource::new(root, src.facts.local.ident)?);
     let records = records_of(&state_folder, &s.folders.state, &held, &id, (files, files_id), (log, log_id), placed_id, None);
     Ok(Job { meta, kind: src.kind, source, dest: held, state: state_folder, lock, replay: None, records: Some(records), kept: 0, by_size: 0, mark: Some((checks, check_id.to_string())), _disk: disk_lock, resumed: None })
@@ -2252,7 +2479,7 @@ fn clear_left_over(dest: HANDLE, job: &str, f: &ClaimedFolder) {
 /// window's own resume steps, everything proved again.
 pub fn resume(s: &Services, protected: &Protected, job_id: &str, want: &Want, hooks: Hooks) -> core::Outcome<J> {
     let started = Instant::now();
-    match ready_resume(s, protected, job_id, want.skip_denied) {
+    match ready_resume(s, protected, job_id, want.skip_denied, want.disks_differ, want.admin) {
         Ok(job) => {
             let (end, n, job) = drive(s, protected, job, want, hooks);
             pause_point("ended");
@@ -2262,7 +2489,10 @@ pub fn resume(s: &Services, protected: &Protected, job_id: &str, want: &Want, ho
     }
 }
 
-fn ready_resume(s: &Services, protected: &Protected, job_id: &str, skip_denied: bool) -> Result<Job, Failure> {
+/// A job made ready to go on, the window's resume steps with everything proved again (`resume`,
+/// and `end`, which stops it at once). `disks_differ`: the window's Resume anyway; `admin`: this
+/// run reads with the elevated shell's backup privilege (a job started elevated needs it).
+fn ready_resume(s: &Services, protected: &Protected, job_id: &str, skip_denied: bool, disks_differ: bool, admin: bool) -> Result<Job, Failure> {
     if !is_job_id(job_id) {
         return Err(core::usage(&comp::APP, Some("resume"), "resume takes a job's id as jobs lists it (12 hex digits), for example: VibeRescue-cli.exe resume 3f2a91c04b7e.", None).into());
     }
@@ -2284,12 +2514,27 @@ fn ready_resume(s: &Services, protected: &Protected, job_id: &str, skip_denied: 
     if meta.pc != s.pc || meta.pc.is_empty() {
         return Err(refused("That job was started on another PC.", "other_pc"));
     }
-    if meta.helper {
-        return Err(refused("That job reads its source with administrator rights; only VibeRescue's window resumes it (with one administrator prompt).", "window_admin"));
+    // A job started with administrator rights goes on only with them: an elevated shell's backup
+    // privilege (the window asks for its helper's one prompt). The command line never raises
+    // itself to get them.
+    if meta.helper && !admin {
+        return Err(refused("That job reads its source with administrator rights, which this shell does not have: VibeRescue's window resumes it (with one administrator prompt), or this command line from an elevated shell.", "window_admin"));
     }
-    if !meta.dest.unc.is_empty() || meta.dest.unproven {
-        return Err(refused("That job writes to a share, or was started although the disks could not be told apart; only VibeRescue's window resumes it.", "needs_window"));
-    }
+    // The elevated-shell rule: an elevated shell goes on only with a job an elevated run of this
+    // command line started and recorded where no unelevated program can write (its source's and
+    // job folder's identities, proved again below); never on the job file's word alone.
+    let admin_record: Option<(u64, String, u64, String)> = if comp::elevated_shell(s) {
+        let rec = s.store.get(&comp::job_record(job_id)).and_then(|r| {
+            let f: Vec<&str> = r.split(' ').collect();
+            match f.as_slice() {
+                [a, b, c, d] => Some((a.parse().ok()?, b.to_string(), c.parse().ok()?, d.to_string())),
+                _ => None,
+            }
+        });
+        Some(rec.ok_or_else(|| refused("This shell is elevated and that job has no record of an elevated run of this command line (VibeRescue's administrators-only record), so nothing was done: resume it from a shell that is not elevated, or in VibeRescue's window.", "no_record"))?)
+    } else {
+        None
+    };
     // The job's lock, taken the way the window takes it: one held is a window or another run.
     let lock = state_folder.lock(&format!("rescue-{job_id}.lock")).map_err(|e| match e {
         guard::AtError::Busy => Failure::new("busy", "That job is open in VibeRescue's window or in another command line right now.").with_state("open_in_window"),
@@ -2355,7 +2600,7 @@ fn ready_resume(s: &Services, protected: &Protected, job_id: &str, skip_denied: 
     }
     let src = checked_units(&src_text).ok_or_else(|| refused("The job's file names a source path the path rule refuses, so nothing was done.", "damaged"))?;
     let dst_units = win::units_unhex(&meta.dest.root).ok_or_else(|| refused("The job's file is not in shape, so nothing was done.", "damaged"))?;
-    let dst = checked_units(&dst_units).ok_or_else(|| refused("The job's file names a destination the command line does not write to (a share or a device), so nothing was done.", "needs_window"))?;
+    let dst = dest_root(&dst_units).ok_or_else(|| refused("The job's file names a destination the path rule refuses (a device or a server form), so nothing was done.", "damaged"))?;
     let dir_units = meta.dest_dir();
     let job_name = win::file_name(&dir_units).to_vec();
     if guard::check_new_name(&std::ffi::OsString::from(win::lossy(&job_name))).is_err() || !one_name(&job_name) {
@@ -2369,12 +2614,19 @@ fn ready_resume(s: &Services, protected: &Protected, job_id: &str, skip_denied: 
         if src_now.facts.local.ident.serial != meta.source.serial || win::hex(&src_now.facts.local.ident.id) != meta.source.root_id || src_now.facts.volume_label != meta.source.volume_label {
             return Err(refused("The source the rescue started from is not here (its root folder or label differ): plug it in and resume again.", "source_gone"));
         }
-        let dest_now = judge_dest(s, protected, &dst, &src_now, &g)?;
-        if (meta.dest.serial != 0 && dest_now.place.ident.serial != meta.dest.serial) || (!meta.dest.guid.is_empty() && !win::lossy(&dest_now.place.guid).eq_ignore_ascii_case(&meta.dest.guid)) {
-            return Err(refused("This is not the same destination: its volume is not the one the rescue started on.", "not_same_dest"));
+        if let Some((serial, root, _, _)) = &admin_record
+            && (src_now.facts.local.ident.serial != *serial || win::hex(&src_now.facts.local.ident.id) != *root)
+        {
+            return Err(refused("The source is not the one the elevated run recorded, so nothing was done.", "changed"));
         }
-        if state::serials_differ(&meta.dest.disk_serial, &dest_now.disk.1) {
-            return Err(refused("The destination's disk reports another hardware serial than at the start; only VibeRescue's window may go on after asking.", "needs_window"));
+        // Disks Windows cannot tell apart now pass when the job was started so (the window does
+        // not ask again) or the caller says they differ now (the window's Resume anyway).
+        let dest_now = judge_dest(s, protected, &dst, &src_now, &g, meta.dest.unproven || disks_differ)?;
+        if !same_dest(&meta, &dest_now) {
+            return Err(refused("This is not the same destination: its volume or share is not the one the rescue started on.", "not_same_dest"));
+        }
+        if state::serials_differ(&meta.dest.disk_serial, &dest_now.disk.1) && !disks_differ {
+            return Err(refused("The destination's disk reports another hardware serial than at the start (a USB dock reports its own, a copy of the disk looks the same); --disks-differ says it is the disk the rescue started on.", "other_serial"));
         }
         if dest_now.free == Some(0) {
             return Err(refused("The destination is full.", "dest_full"));
@@ -2383,8 +2635,22 @@ fn ready_resume(s: &Services, protected: &Protected, job_id: &str, skip_denied: 
     })();
     g.done.store(true, Ordering::SeqCst);
     let (src_now, disk_lock, dest_now) = r?;
-    let dest_handle = dest_now.walked.folder().map(|h| std::os::windows::io::AsRawHandle::as_raw_handle(h) as HANDLE).ok_or_else(|| Failure::new("io", "The destination folder is not held, so nothing was done."))?;
+    // What the caller said yes to stays with the job, as the window's meta keeps it: disks it
+    // cannot tell apart, and the destination's disk under its serial now.
+    if dest_now.unproven {
+        meta.dest.unproven = true;
+    }
+    if state::serials_differ(&meta.dest.disk_serial, &dest_now.disk.1) {
+        meta.dest.disk_model = dest_now.disk.0.clone();
+        meta.dest.disk_serial = dest_now.disk.1.clone();
+    }
+    let dest_handle = dest_now.handle().ok_or_else(|| Failure::new("io", "The destination folder is not held, so nothing was done."))?;
     let job_h = open_job_folder(dest_handle, &job_name, &meta).map_err(|w| refused("This is not the same destination: the rescue's folder or its marker is not there, so nothing was done.", w))?;
+    if let Some((_, _, serial, folder)) = &admin_record
+        && win::handle_ident(&job_h).is_none_or(|i| i.serial != *serial || win::hex(&i.id) != *folder)
+    {
+        return Err(refused("The rescue's folder is not the one the elevated run recorded, so nothing was done.", "changed"));
+    }
     let job_dir = win::join(&dest_now.path, &job_name);
     meta.dest.root = win::units_hex(&dest_now.path);
     meta.dest.dir = win::units_hex(&job_dir);
@@ -2433,4 +2699,190 @@ fn ready_resume(s: &Services, protected: &Protected, job_id: &str, skip_denied: 
     let records = records_of(&state_folder, &s.folders.state, &held, &meta.id, (files_file, files_id), (log_file, log_id), placed_id, Some((replay.files_end, replay.log_end)));
     let resumed = obj! { "redone" => redone, "skipped_by_record" => kept, "trusted_by_size" => by_size, "temps_listed" => temps_listed, "temps_unlisted" => temps_unlisted, "temps_scan_cut" => temps_cut };
     Ok(Job { meta: meta.clone(), kind: meta.kind, source, dest: held, state: state_folder, lock, replay: Some(replay), records: Some(records), kept, by_size, mark: None, _disk: disk_lock, resumed: Some(resumed) })
+}
+
+// ---------- end, forget, delete-job: the window's Stop, Forget it and Delete ----------
+
+/// `end <job>`: the window's Stop, for a job that waits. The job is made ready exactly as a resume
+/// makes it (its lock, the source found and proved, the destination's job folder by its marker,
+/// the record replayed), the engine started on it and stopped at once (`ctl.stop`, the window's
+/// `stop_confirm`): the engine's own close deletes the parts of the files it had not finished
+/// (through `HeldDest`: this job's pattern, named by its record, by handle) and saves the job
+/// stopped, and its records go by handle (`records_of`). Copied files stay; nothing on the source
+/// is opened for more than the engine's own stop needs.
+pub fn end(s: &Services, protected: &Protected, job_id: &str, disks_differ: bool, admin: bool) -> core::Outcome<J> {
+    let started = Instant::now();
+    let mut job = match ready_resume(s, protected, job_id, true, disks_differ, admin) {
+        Ok(j) => j,
+        Err(f) => return core::Outcome::fail(f),
+    };
+    let (before, _, _) = scan_temps(&job.dest);
+    let id = job.meta.id.clone();
+    let (tx, rx) = std::sync::mpsc::channel();
+    let setup = Setup {
+        meta: job.meta.clone(),
+        picked: job.kind,
+        source: job.source.clone() as Arc<dyn Source>,
+        dest: Arc::new(job.dest.clone()),
+        state_dir: Some(job.state.path().to_path_buf()),
+        timing: s.timing.clone(),
+        replay: job.replay.take(),
+        lock: Some(job.lock.clone()),
+    };
+    let records = job.records.take().unwrap_or_else(|| crate::engine::Records { files: state::Appender::none(), log: state::Appender::none(), forget: Box::new(|| {}), save_meta: Box::new(|_: &Meta| false) });
+    let mut run = crate::engine::start_records(setup, records, move |e| {
+        let _ = tx.send(e);
+    });
+    // The window's Stop: the job ends, its unfinished parts go (the engine's `close`).
+    run.ctl.stop();
+    let stopped = rx.iter().find_map(|e| if let Event::Ended { stopped } = e { Some(stopped) } else { None });
+    run.join();
+    let saved = job.state.read_capped(&format!("rescue-{id}.json"), state::META_CAP).ok().and_then(|b| serde_json::from_slice::<Meta>(&b).ok()).is_some_and(|m| m.id == id && m.status != Status::Running);
+    let (after, unlisted, _) = scan_temps(&job.dest);
+    let records_gone = ["files", "log"].iter().all(|ext| matches!(guard::stat_at(job.state.held(), OsStr::new(&format!("rescue-{id}.{ext}"))), Err(guard::AtError::Missing)));
+    let removed = before.saturating_sub(after);
+    let job_o = obj! {
+        "id" => id.as_str(),
+        "label" => crate::text::clean_max(&job.meta.source.label, 120),
+        "kind" => kind_word(job.kind),
+        "folder" => win::lossy(&win::plain(&job.meta.dest_dir())),
+    };
+    let ok = stopped.is_some() && saved;
+    let summary = if ok {
+        format!("The rescue {id} was ended as the window's Stop ends it: {} unfinished part{} removed; what was copied stays.", crate::fmt::count(removed), if removed == 1 { "" } else { "s" })
+    } else {
+        format!("The rescue {id} could not be ended: its job file does not say it ended ({} unfinished parts removed).", crate::fmt::count(removed))
+    };
+    let result = J::result(
+        summary,
+        vec![
+            ("state", J::from(if ok { "stopped" } else { "failed" })),
+            ("job", job_o),
+            ("backup_privilege", J::Bool(admin)),
+            ("parts_removed", J::from(removed)),
+            ("parts_left", J::from(after + unlisted)),
+            ("records_deleted", J::Bool(records_gone)),
+            ("elapsed_ms", J::from(started.elapsed().as_millis().min(u128::from(u64::MAX)) as u64)),
+        ],
+    );
+    let error = (!ok).then(|| Failure::new("io", "The job could not be ended: its job file in VibeRescue's data folder does not say it ended.").with_state("records"));
+    core::Outcome { result: Some(result), error }
+}
+
+/// A job's file read, proved and held for a change of VibeRescue's own records (`forget`,
+/// `delete-job`): the data folder held as itself, the job file read capped and in shape and of
+/// this id and this PC, the job's lock taken as the window takes it (a window or a run holding it:
+/// busy), and the job file read again under the lock (what is changed is what is there now).
+fn job_held(s: &Services, job_id: &str) -> Result<(guard::OwnFolder, Meta, guard::Lock), Failure> {
+    let folder = guard::own_folder(&s.folders.state, &[], false).map_err(|r| match r {
+        guard::WalkRefusal::Missing { .. } => Failure::new("not_found", "No job of that id is saved on this PC."),
+        r => Failure::refused("VibeRescue's data folder is not a plain folder of its own on this PC, so nothing was done.", r.word()),
+    })?;
+    let read = |folder: &guard::OwnFolder| -> Result<Meta, Failure> {
+        let bytes = folder.read_capped(&format!("rescue-{job_id}.json"), state::META_CAP).map_err(|r| match r {
+            guard::ReadRefusal::Missing => Failure::new("not_found", "No job of that id is saved on this PC."),
+            r => Failure::refused("The job's file could not be read as a file of VibeRescue's own, so nothing was done.", r.word()),
+        })?;
+        let meta: Meta = serde_json::from_slice(&bytes).ok().filter(Meta::valid).ok_or_else(|| refused("The job's file is not in shape, so nothing was done.", "damaged"))?;
+        if meta.id != job_id {
+            return Err(refused("The job's file names another job, so nothing was done.", "damaged"));
+        }
+        if meta.pc != s.pc || meta.pc.is_empty() {
+            return Err(refused("That job was started on another PC.", "other_pc"));
+        }
+        Ok(meta)
+    };
+    read(&folder)?;
+    let lock = folder.lock(&format!("rescue-{job_id}.lock")).map_err(|e| match e {
+        guard::AtError::Busy => Failure::new("busy", "That job is open in VibeRescue's window or in another command line right now.").with_state("open_in_window"),
+        e => Failure::new("io", "The job's lock could not be taken, so nothing was done.").with_state("lock_failed").with_detail(e.word().to_string()),
+    })?;
+    let meta = read(&folder)?;
+    Ok((folder, meta, lock))
+}
+
+/// A job's record files deleted by the data folder's handle (`delete_plain`: each a plain file
+/// with one name, never through a link): its file list, log, their kept-aside copies and the
+/// command line's record of placed files, the names `state::forget_records` deletes and ours.
+/// (how many went, how many are left: one that is not a plain file of one name stays).
+fn drop_records(folder: &guard::OwnFolder, id: &str) -> (u64, u64) {
+    let there = |name: &str| !matches!(guard::stat_at(folder.held(), OsStr::new(name)), Err(guard::AtError::Missing));
+    let Some(dir) = dup_folder(folder) else { return (0, ["files", "log", "files.broken", "log.broken", "placed"].iter().filter(|e| there(&format!("rescue-{id}.{e}"))).count() as u64) };
+    let (mut gone, mut left) = (0u64, 0u64);
+    for ext in ["files", "log", "files.broken", "log.broken", "placed"] {
+        let name = format!("rescue-{id}.{ext}");
+        if !there(&name) {
+            continue;
+        }
+        delete_plain(&dir, &name);
+        if there(&name) {
+            left += 1;
+        } else {
+            gone += 1;
+        }
+    }
+    (gone, left)
+}
+
+/// `forget <job>`: the window's Forget it (`offer_forget`): an unfinished job's file saved as
+/// stopped (by the data folder's handle, the guard's whole-file writer), then its record files
+/// deleted by handle. Nothing on the source or the destination is touched.
+pub fn forget(s: &Services, job_id: &str) -> core::Outcome<J> {
+    let r = (|| -> Result<J, Failure> {
+        let (folder, mut meta, _lock) = job_held(s, job_id)?;
+        if meta.status != Status::Running {
+            return Err(refused("That job has ended already; there is nothing to forget.", "ended"));
+        }
+        meta.status = Status::Stopped;
+        let body = serde_json::to_vec_pretty(&meta).map_err(|_| Failure::new("io", "The job's file could not be written."))?;
+        folder.write(&format!("rescue-{job_id}.json"), &body, true).map_err(|e| Failure::new("io", "The job's file could not be saved as stopped, so nothing was deleted.").with_state("records").with_detail(e.word().to_string()))?;
+        let (gone, left) = drop_records(&folder, job_id);
+        let summary = if left == 0 {
+            format!("The rescue {job_id} was forgotten: it is saved as stopped and {gone} of its record files went; nothing on the destination was touched.")
+        } else {
+            format!("The rescue {job_id} is saved as stopped; {gone} of its record files went and {left} could not be deleted (not a plain file of VibeRescue's own); nothing on the destination was touched.")
+        };
+        let job_o = obj! { "id" => job_id, "label" => crate::text::clean_max(&meta.source.label, 120), "kind" => kind_word(meta.kind) };
+        Ok(J::result(summary, vec![("job", job_o), ("status", J::from("stopped")), ("records_deleted", J::from(gone)), ("records_left", J::from(left))]))
+    })();
+    match r {
+        Ok(j) => {
+            let left = j.get("records_left").and_then(|v| if let J::Uint(n) = v { Some(*n) } else { None }).unwrap_or(0);
+            let error = (left > 0).then(|| Failure { code: "partial", message: "Some of the job's record files could not be deleted.".into(), state: Some("records"), ..Failure::default() });
+            core::Outcome { result: Some(j), error }
+        }
+        Err(f) => core::Outcome::fail(f),
+    }
+}
+
+/// `delete-job <job>`: the window's Delete (`end_delete`, `state::delete_job`'s order): the job's
+/// file deleted first by the data folder's handle (records left behind then have no job file, and
+/// the next command's prune takes them), then its record files. A job file that still says
+/// unfinished is taken too once its lock is free (a crash left it so), as the window's Delete takes
+/// it. Nothing copied is touched. Record files it could not delete are said (`records_left`,
+/// `partial`, state `records`).
+pub fn drop_job(s: &Services, job_id: &str) -> core::Outcome<J> {
+    let r = (|| -> Result<(J, u64), Failure> {
+        let (folder, meta, _lock) = job_held(s, job_id)?;
+        let name = format!("rescue-{job_id}.json");
+        let dir = dup_folder(&folder).ok_or_else(|| Failure::new("io", "VibeRescue's data folder could not be held, so nothing was deleted."))?;
+        delete_plain(&dir, &name);
+        if !matches!(guard::stat_at(folder.held(), OsStr::new(&name)), Err(guard::AtError::Missing)) {
+            return Err(Failure::new("io", "The job's file could not be deleted (not a plain file of VibeRescue's own), so nothing was deleted.").with_state("records"));
+        }
+        let (gone, left) = drop_records(&folder, job_id);
+        let mut summary = format!("The rescue {job_id}'s job file was deleted{}; nothing copied was touched.", if gone == 0 { String::new() } else { format!(", with {gone} record file{}", if gone == 1 { "" } else { "s" }) });
+        if left > 0 {
+            summary.push_str(&format!(" {left} record file{} could not be deleted (not a plain file of VibeRescue's own).", if left == 1 { "" } else { "s" }));
+        }
+        let job_o = obj! { "id" => job_id, "label" => crate::text::clean_max(&meta.source.label, 120) };
+        Ok((J::result(summary, vec![("job", job_o), ("deleted", J::Bool(true)), ("records_deleted", J::from(gone)), ("records_left", J::from(left))]), left))
+    })();
+    match r {
+        Ok((j, left)) => {
+            let error = (left > 0).then(|| Failure { code: "partial", message: "Some of the job's record files could not be deleted.".into(), state: Some("records"), ..Failure::default() });
+            core::Outcome { result: Some(j), error }
+        }
+        Err(f) => core::Outcome::fail(f),
+    }
 }

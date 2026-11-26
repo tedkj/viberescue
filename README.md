@@ -38,7 +38,7 @@ values (VibeCheckup does that).
 
 Nothing, except getvibeware.com when you press About's "Check this install" (and the network
 share, if you pick one as the destination). No accounts, no tracking. The command line connects
-to nothing (unless you put its `--out` file on a mapped network drive).
+to nothing but a destination on a mapped network drive you give it (or put its `--out` file on).
 
 ## From a script or an AI agent
 
@@ -60,23 +60,50 @@ end in `.json`, when its folder does not exist, when it would land in VibeRescue
 | `help` | Every command, option, default, example and result field |
 | `version` | The app, its version, the contract version (2) and `elevated` |
 | `sources [--private] [--limit N]` | The local disks VibeRescue can rescue from and the user profiles on them, as the window's first screen lists them |
-| `check <source> --to <folder> [--max 110s] [--private]` | A planned rescue judged without copying anything: can this account read the source, how much is there (counted as the rescue's own walk counts it), does it fit, may the destination take it (`verdict`, and `why_not` codes such as `system_volume`, `cloud_folder`, `same_disk`, `inside_source`). With verdict ok it saves the pre-flight under a `check_id` (for a day) |
+| `check <source> --to <folder> [--disks-differ] [--max 110s] [--private]` | A planned rescue judged without copying anything: can this shell read the source, how much is there (counted as the rescue's own walk counts it), does it fit, may the destination take it (`verdict`, `why_not` codes such as `same_disk`, `inside_source`, `unproven`, and `warnings` such as `system_volume`, `cloud_synced`, `network_share`). With verdict ok it saves the pre-flight under a `check_id` (for a day) |
 | `run <check id> [--skip-denied] [--report f.html [--customer name]] [--max 110s] [--private]` | Starts exactly the rescue that check judged, with the window's own copy, into a new job folder on the destination; everything is judged again first |
-| `resume <job> [same options]` | Carries on an unfinished job: one the command line started, or one the window started without administrator rights that nobody holds |
-| `jobs [--private] [--limit N]` | The rescue jobs saved on this PC and their state: unfinished, stopped, finished (`command_line` says whether `resume` takes one) |
+| `resume <job> [same options] [--disks-differ]` | Carries on an unfinished job: one the command line started, or one the window started that nobody holds (one started with administrator rights from an elevated shell) |
+| `end <job> [--disks-differ]` | The window's Stop for a job that waits: the job ends, the parts of the files it had not finished go, what was copied stays |
+| `forget <job>` | The window's Forget it: the job is saved as stopped and its file list and log go; nothing on any disk is touched |
+| `delete-job <job>` | The window's Delete: a job's file and records go from VibeRescue's data folder (one that still says unfinished too, once nothing holds it) |
+| `jobs [--private] [--limit N]` | The rescue jobs saved on this PC and their state: unfinished, stopped, finished (`command_line` says whether `resume`, `end` and `forget` take one) |
 | `history [--limit N]` | The checks the command line saved, and how their jobs stand |
 | `start run\|resume ...`, `status <run>`, `stop <run>`, `runs` | A rescue in the background (one at a time); `stop` is the window's close: the job stays resumable |
 
-The rescue runs with VibeRescue's own engine, exactly as the window runs it, but **never with
-administrator rights**: another user's profile answers `needs_admin` (exit 0) and saves no
-pre-flight; what this account cannot read inside a source is counted (`needs_admin`) and listed in
-the window's report; a job started from an elevated shell is saved as needing those rights, so only
-the window resumes it. It only ever reads the source (no pre-read, no second pass of its own, no
-read-back of the source: each copy is checked by reading the destination back). `run` takes only a
-check id: the source and the destination are walked again and compared with the check by identity
-(`changed` otherwise), and every refusal of `check` is judged again (the same disk, the Windows
-volume, a cloud folder, inside the source, VibeRescue's own folders, a network drive), with the
-free space measured again. The job folder is made inside the destination by its handle and held for
+The command line can do what the window does, the window's way. The rescue runs with VibeRescue's
+own engine, exactly as the window runs it, and the command line **never raises itself to
+administrator**: no UAC prompt, no helper. In a shell you already started as administrator it
+turns on that shell's backup privilege, the same step the window's helper takes after its one
+prompt, and then reads another user's profile like any other source (`backup_privilege` says so);
+that is the window's own risk, without a prompt of its own: an agent in an elevated shell reads any
+profile on any disk. Not elevated, another user's profile answers `needs_admin` (exit 0) and saves
+no pre-flight, and what this account cannot read inside a source is counted (`needs_admin`) and
+listed in the window's report. A job started from an elevated shell is saved as needing
+administrator rights, as the window saves one: the window asks for them at a resume, and the
+command line resumes it from an elevated shell. Because any program of your account can write
+VibeRescue's data folder, an elevated shell never takes a saved check or job file on its word
+alone: a check it made is bound in an administrators-only record
+(`HKLM\SOFTWARE\VibeRescue\CommandLine`, Administrators write, Users read) and used up by its run
+(`check_unbound` otherwise), and it resumes or ends only a job an elevated run of the command line
+recorded there, its source and job folder proved again (`no_record`, `changed`). It only ever reads the source (no pre-read, no
+second pass of its own, no read-back of the source: each copy is checked by reading the
+destination back). `run` takes only a check id: the source and the destination are walked again
+and compared with the check by identity (`changed` otherwise), and every refusal of `check` is
+judged again (the same disk, inside the source, VibeRescue's own folders, a source on a network
+drive, disks Windows cannot tell apart), with the free space measured again.
+
+As in the window, the destination may be on the Windows volume, in a cloud-synced folder (its sync
+client then uploads the customer's files and sign-ins) or on a network share, through the drive
+letter mapped to it (`--to Y:\Rescue`; a `\\server\share` typed as text stays refused, map a letter
+to it): each is said as a warning. A share's folder is walked by its names and never through a
+link, and the pre-flight binds the share the letter led to (`changed` when it leads elsewhere at
+the run); a share this PC serves itself (its volume serial is one of this PC's, or Windows names
+its server as this PC) is judged as the local volume it serves, so the source's own disk through a
+share is still the same disk, and a share whose place cannot be told is refused (`dest_unknown`). Disks Windows cannot tell apart (USB bridges,
+virtual disks, Storage Spaces) take `check --disks-differ`, your statement that they differ, kept
+with that check and its job as the window keeps a Start anyway; a resume asks again only where the
+window asks (`unproven`, `other_serial`), answered by `resume --disks-differ`. A disk Windows proves
+is the source's is always refused. The job folder is made inside the destination by its handle and held for
 the whole run (it, and every folder above it, cannot be renamed or swapped meanwhile); every file
 is written under its part name and renamed into place, never over another file, and nothing is ever
 made through a link. The job's record is the window's (`rescue-<id>.json`, `.files`, `.log`), so
@@ -99,9 +126,16 @@ that very file (its identity, size and time); a command-line job whose record of
 missing is refused (`records`); files the window placed are trusted on their size, as the window
 trusts them, and the summary says how many.
 
-It contacts no other machine: a source or destination on a network drive or share is refused before
-anything opens it (`--out` may still name a mapped network drive). The source may be a failing
-disk, so `check`
+`end`, `forget` and `delete-job` are the window's Stop, Forget it and Delete: `end` proves the job
+again as a resume does and stops it at once, so the engine itself deletes the unfinished parts its
+record names (never another job's) and saves the job stopped; `forget` saves it stopped and deletes
+its file list and log without touching any disk; `delete-job` deletes a job's file and any records
+left, under the job's lock (a window or a run holding it answers `busy`; a record file it cannot
+delete is said, `records_left`).
+
+It contacts no other machine but a destination share you gave it (and one a window job was started
+on): a source on a network drive or share is refused before anything opens it. The source may be
+a failing disk, so `check`
 reads it patiently, but it does walk the whole source, as the rescue's first walk does: one
 listing of every folder in it. On a weak disk that is real wear and time (a whole volume's
 folders, or the hundreds of thousands of a busy profile), so check a source once, not in a loop,
@@ -125,7 +159,8 @@ command line's own leftover record files (an ended job's, or a killed run's befo
 written, whose lock nobody holds) are deleted by the next command.
 
 Still to be run by hand before a release: one run each from a FAT32 and an exFAT stick; a disk
-after a dirty shutdown; ReFS.
+after a dirty shutdown; ReFS; another user's profile from an elevated shell; a rescue onto a
+mapped NAS share and its resume.
 
 A real run (paths shortened):
 
@@ -139,14 +174,19 @@ A real run (paths shortened):
   "command": "check",
   "ok": true,
   "result": {
-    "summary": "C:\\...\\disk\\src is a folder this account can read. It holds 6 files, 4.5 KB; 3.8 KB of it is copied (files on this disk). C:\\...\\disk\\dest has 221 GB free: it fits. The destination is refused (2 reasons: see why_not).",
+    "summary": "C:\\...\\disk\\src is a folder this account can read. It holds 6 files, 4.5 KB; 3.8 KB of it is copied (files on this disk). C:\\...\\disk\\dest has 221 GB free: it fits. The destination is refused (1 reason: see why_not).",
+    "check_id": null,
+    "expires": null,
+    "not_saved": null,
+    "backup_privilege": false,
     "start_by": null,
     "verdict": "refused",
     "why_not": [
-      "system_volume",
       "same_disk"
     ],
-    "warnings": [],
+    "warnings": [
+      "system_volume"
+    ],
     "source": {
       "path": "C:\\...\\disk\\src",
       "kind": "folder",

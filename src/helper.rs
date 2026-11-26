@@ -355,6 +355,14 @@ pub enum Start {
     Failed(String),
 }
 
+/// The helper's own first step, SeBackupPrivilege on in this process's token (Err: Windows' code;
+/// `ERROR_NOT_ALL_ASSIGNED` when the token does not hold it, as an unelevated one does not). For
+/// the command line in a shell the person already elevated: it reads by backup semantics then, as
+/// the helper opens for the window. Nothing here raises a process.
+pub(crate) fn enable_backup() -> Result<(), u32> {
+    sys::enable_backup()
+}
+
 // ---------- the pipe, both ends ----------
 
 mod sys {

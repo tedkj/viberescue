@@ -2,7 +2,8 @@
 //! (contract 2, the same in every VibeWare app), a console program beside the window's exe
 //! (src/bin/viberescue-cli.rs hands over here). The window's own argument parser is `cli.rs`; this
 //! module is the companion's (family rule F5). Exactly one JSON document on stdout and an exit
-//! code; no window, dialog, elevation, release-list check or prefs write, and no network.
+//! code; no window, dialog, elevation, release-list check or prefs write; the network only for
+//! a destination on a mapped drive.
 //!
 //! The readers: `sources` (the volumes and the user profiles on them, as the window's first
 //! screen lists them, `profiles::volumes` and `profiles::profiles`), `check` (a planned rescue
@@ -10,10 +11,21 @@
 //! does it fit, may the destination take it), `jobs` (the window's saved rescue jobs, read
 //! read-only) and `history` (the checks this command line saved). The writers (the file-writers
 //! round, `companion_run.rs`): `check` saves its pre-flight under an id when its verdict is ok,
-//! `run <check id>` starts exactly that rescue with the window's own engine, unelevated, into a
-//! new job folder made by handle; `resume <job>` carries a job on; `start run|resume`, `status`,
-//! `stop` (= the window's close: the job stays resumable) and `runs` follow background runs
-//! through the shared run module (`cli_runs`). Nothing on a source is ever written.
+//! `run <check id>` starts exactly that rescue with the window's own engine into a new job folder
+//! made by handle; `resume <job>` carries a job on; `end <job>` (the window's Stop), `forget <job>`
+//! (its Forget it) and `delete-job <job>` (its Delete at a job's end); `start run|resume`,
+//! `status`, `stop` (= the window's close: the job stays resumable) and `runs` follow background
+//! runs through the shared run module (`cli_runs`). Nothing on a source is ever written.
+//!
+//! Window parity (the owner's direction of 2026-11-25): what the person can do in the window, the
+//! command line can do the window's way. In a shell the person already elevated it turns on that
+//! token's backup privilege (`helper::enable_backup`, the helper's own first step) and so reads
+//! another user's profile as the window's helper opens it for the window; it never raises itself
+//! (no UAC prompt, no second copy of itself as administrator, no helper, no pipe), and unelevated
+//! that is `needs_admin`. A destination
+//! on a drive letter mapped to a share is written over the network, as the window writes a share
+//! it was given; the Windows volume and a cloud-synced folder are warnings, not refusals; disks
+//! Windows cannot tell apart pass on the caller's stated `--disks-differ`, bound in the check.
 //!
 //! The source is a stranger's disk that may be failing, so every read of it is patient and
 //! bounded. `check` takes a lock per source disk first (`cli-check-disk<N>.lock` in the app's own
@@ -24,16 +36,17 @@
 //! watchdog's limit (`Patient`, `Paced`: the source layer's own cancel), all under one deadline
 //! (`--max`, then `partial`). It never asks for administrator rights and has no route to the
 //! window's elevated helper (`start_helper` answers declined): what this account cannot read is
-//! `needs_admin`.
+//! `needs_admin` (in an already elevated shell, the token's backup privilege reads it).
 //!
-//! Paths: `<source>` and `--to` pass the family's path rule with no share taken at all (`Strict`),
-//! then must be on a local fixed or removable volume of the app's own fresh list (a network drive
-//! is refused by the drive's type before anything opens it), then are walked step by step from the
-//! drive's root, each step found in its parent's listing and never followed (`steps`): a link
-//! anywhere on the way is refused, and the engine is handed exactly the path that was walked
+//! Paths: `<source>` and `--to` pass the family's path rule with no share text taken at all
+//! (`Strict`). The source must be on a local fixed or removable volume of the app's own fresh list
+//! (a network drive is refused by the drive's type before anything opens it); the destination on
+//! one too, or on a drive letter mapped to a share (`Disk::network`). Both are walked step by step
+//! from the drive's root, each step found in its parent's listing and never followed (`steps`): a
+//! link anywhere on the way is refused, and the engine is handed exactly the path that was walked
 //! (`Checked::as_path`). The destination is never created, and refused (a verdict code, never
-//! advice) when it is on the Windows volume, in a cloud-synced folder, inside the source or holding
-//! it, inside VibeRescue's own folders, or on the source's disk.
+//! advice) when it is inside the source or holding it, inside VibeRescue's own folders, or on the
+//! source's disk (a share this PC serves is judged as the local volume it serves).
 //!
 //! Private data (F10): profile names are the point of `sources` and are shown; no name of a file or
 //! folder from inside a source is ever output (counts and sizes only); disk and volume serials only
@@ -114,14 +127,13 @@ const WHY_NOT_VALUES: &[&str] = &[
     "ambiguous_name",
     "own_folder",
     "system_folder",
-    "system_volume",
     "cloud_folder",
     "inside_source",
     "holds_source",
     "same_disk",
     "unproven",
 ];
-const WARNING_VALUES: &[&str] = &["source_shaky", "fat32", "short_of_space", "free_unknown", "carries_sign_ins"];
+const WARNING_VALUES: &[&str] = &["source_shaky", "fat32", "short_of_space", "free_unknown", "carries_sign_ins", "system_volume", "cloud_synced", "disks_unproven", "network_share"];
 const SIZE_STATE_VALUES: &[&str] = &["counted", "time_limit", "not_readable", "source_gone", "not_reached"];
 const STATUS_VALUES: &[&str] = &["unfinished", "stopped", "finished"];
 const PROGRESS_STATE_VALUES: &[&str] = &["counted", "ended", "no_records", "damaged", "too_big", "unreadable"];
@@ -164,17 +176,19 @@ const CHECK: Cmd = Cmd {
     purpose: "Judge a planned rescue without copying or creating anything there: can this account read the source, how much is there (counted as the rescue's own walk counts it), does it fit, and may the destination take it. With verdict ok it saves the pre-flight under an id (check_id) in VibeRescue's own folder, which run starts.",
     args: &[SOURCE_ARG],
     options: &[
-        Opt::value("--to", Type::Path, Def::None, "The destination folder (required): an existing folder on another local disk. Never created. A network drive is refused (network_drive); the Windows volume, a cloud-synced folder, the source itself or anything inside it, VibeRescue's own folders and the source's own disk are refused as verdict codes (why_not)."),
+        Opt::value("--to", Type::Path, Def::None, "The destination folder (required): an existing folder on another disk, a local one or a drive letter mapped to a share (a share's own \\\\server\\share text is refused: map a drive letter to it). Never created. The source itself or anything inside it, VibeRescue's own folders and the source's own disk are refused as verdict codes (why_not); the Windows volume, a cloud-synced folder and a share are allowed, as in the window, each said as a warning."),
+        Opt::flag("--disks-differ", "You state that the destination is on another physical disk than the source, for disks Windows cannot tell apart (a USB bridge, a virtual disk, Storage Spaces): the window's Start anyway. The verdict is then ok with the warning disks_unproven, and the statement is kept with this check (and with its job) only. A destination Windows proves is on the source's disk stays refused."),
         Opt::value("--max", Type::Duration { min_ms: 1000, max_ms: MAX_CEILING_MS }, Def::Text(MAX_DEFAULT), "The check's time limit. A check still going then stops and answers with what it found: ok false, error.code partial, error.state time_limit, the result kept (exit 1). The default stays under the two minutes a caller's command often gets."),
         core::private("Also give the serial numbers of the source's and the destination's disks (withheld names them)."),
     ],
-    examples: &["check E:\\Users\\Ola --to F:\\Rescue", "check E:\\ --to F:\\Rescue --max 5m", "check \"E:\\Old PC\\Photos\" --to F:\\Rescue --private --out check.json"],
-    result: "summary (counts, sizes and the caller's own two paths; never a name from the disk), check_id (verdict ok: the pre-flight saved under this id, which run starts; else null), expires (when run stops taking it: a day after), not_saved (why a pre-flight with verdict ok could not be saved: the guard's word, or incomplete when the check could not tell the source's or the destination's identity; else null), start_by (of start_by_values, or null when refused: window; window_admin, the window reads the source with administrator rights; window_asks, the window asks first whether the two disks differ), verdict (of verdict_values: ok, nothing stands in the way; needs_admin, the source needs administrator rights to read, which this command line never asks for; unproven, Windows cannot tell the two disks apart; refused, see why_not), why_not [ codes of why_not_values ], warnings [ codes of warning_values ], source { path, kind (of kind_values), letter, readable, needs_admin, volume_label, file_system, disk_model, disk_serial (with --private), settings (true: program settings go too, saved passwords and sign-ins included: the copy is as sensitive as the passwords) }, size (null when the source could not be read: { state (of size_state_values), complete, files, bytes, copy_bytes (what the rescue copies: files on this disk, not cloud-only or encrypted ones), online_only, encrypted, caches, online_folders (cloud folders not on this disk, never listed), folders_unread, denied_folders (folders this account may not list: needs_admin, each counted), links (links to places outside the source, not followed), bad_names, profile_links_not_followed (profile folders that are links the rescue's walk would follow and this count does not: see the notes; each is counted in links too), tiers [ { tier, name, files, bytes, copy_bytes } ] (in the rescue's order), cut_tier (the tier the time limit cut, or null), seen_so_far { folders, files, bytes } (what the cut tier's listings showed before the limit; null when nothing was cut) }), destination { path, letter, file_system, free_bytes (measured now), fits (true or false; null while unknown), disk_model, disk_serial (with --private) }, elapsed_ms, max_ms, withheld. Sizes are bytes; labels and models are cleaned and cut at 120 characters.",
+    examples: &["check E:\\Users\\Ola --to F:\\Rescue", "check E:\\ --to F:\\Rescue --max 5m", "check \"E:\\Old PC\\Photos\" --to F:\\Rescue --private --out check.json", "check E:\\ --to F:\\Rescue --disks-differ"],
+    result: "summary (counts, sizes and the caller's own two paths; never a name from the disk), check_id (verdict ok: the pre-flight saved under this id, which run starts; else null), expires (when run stops taking it: a day after), not_saved (why a pre-flight with verdict ok could not be saved: the guard's word, or incomplete when the check could not tell the source's or the destination's identity; else null), bound (in an elevated shell: true, the pre-flight's SHA-256 is kept in VibeRescue's administrators-only record HKLM\\\\SOFTWARE\\\\VibeRescue\\\\CommandLine, which an elevated run requires and uses up; false, it could not be kept, and an elevated shell cannot run it; null when the shell is not elevated), backup_privilege (true: this shell is elevated and read with its backup privilege, as the window's helper reads), start_by (of start_by_values, or null when refused: window; window_admin, the window reads the source with administrator rights; window_asks, the window asks first whether the two disks differ), verdict (of verdict_values: ok, nothing stands in the way; needs_admin, the source needs administrator rights to read, which this shell does not have; unproven, Windows cannot tell the two disks apart: check again with --disks-differ when you know they differ; refused, see why_not), why_not [ codes of why_not_values ], warnings [ codes of warning_values: system_volume, the destination is on the volume Windows runs from (a rescue can fill it); cloud_synced, a sync client uploads what is copied there, sign-ins included; disks_unproven, --disks-differ stood in for Windows' proof; network_share, the copy goes over the network to a share ], source { path, kind (of kind_values), letter, readable, needs_admin, volume_label, file_system, disk_model, disk_serial (with --private), settings (true: program settings go too, saved passwords and sign-ins included: the copy is as sensitive as the passwords) }, size (null when the source could not be read: { state (of size_state_values), complete, files, bytes, copy_bytes (what the rescue copies: files on this disk, not cloud-only or encrypted ones), online_only, encrypted, caches, online_folders (cloud folders not on this disk, never listed), folders_unread, denied_folders (folders this account may not list: needs_admin, each counted), links (links to places outside the source, not followed), bad_names, profile_links_not_followed (profile folders that are links the rescue's walk would follow and this count does not: see the notes; each is counted in links too), tiers [ { tier, name, files, bytes, copy_bytes } ] (in the rescue's order), cut_tier (the tier the time limit cut, or null), seen_so_far { folders, files, bytes } (what the cut tier's listings showed before the limit; null when nothing was cut) }), destination { path, letter, network (a drive letter mapped to a share), file_system, free_bytes (measured now), fits (true or false; null while unknown), disk_model, disk_serial (with --private) }, elapsed_ms, max_ms, withheld. Sizes are bytes; labels and models are cleaned and cut at 120 characters.",
     notes: &[
         "It walks the whole source, as the rescue's own first walk does: one listing of every folder in it, nothing else. On a weak disk that is real wear and time (every folder of a whole volume is read once, a busy profile can hold hundreds of thousands): run it once per source, not in a loop, and give --max to bound it. No file is opened, no read is tried twice, cloud placeholders are never opened or listed. Links are never followed, with one exception: a profile's own Desktop, Documents, Downloads, Pictures, Music, Videos, Favorites, Contacts, Links, Saved Games, Searches or 3D Objects that is a link to another folder of the same physical disk is followed, unless that folder is a volume's root, the source itself, inside it or holding it (each such link is counted in profile_links_not_followed). Another check of the same disk waits for nothing: it is refused busy (state checking).",
         "The source's and the destination's paths are walked from the drive's root, each part found in its parent's listing by Windows' own case-blind compare, never followed; a part that two entries answer to is refused (ambiguous_name). Everything after that opens the path made of the names the walk found, never the text given, and checks that what it opened is what the walk listed.",
         "To hold its lock a check makes VibeRescue's own data folder when it is not there yet (on a PC where the window never ran), and only that folder: inside the part of its path that is there, never through a link. A pre-flight is saved there (checks\\<id>.json, never over another file; pre-flights go 30 days after they were made). It binds the source and the destination by identity; run judges everything again and takes it once, within a day.",
-        "A source that belongs to another user (a profile from another PC's disk) answers verdict needs_admin and exit 0 and saves no pre-flight: this command line never asks for administrator rights; VibeRescue's window does, at Start. From an elevated shell the same command reads what that token may read.",
+        "A source that belongs to another user (a profile from another PC's disk) answers verdict needs_admin and exit 0 and saves no pre-flight when this shell is not elevated: this command line never asks for administrator rights. In a shell the person already elevated it turns on that token's backup privilege first, as VibeRescue's window's helper does after its one prompt, and reads such a source like any other (backup_privilege true): the same risk as the window's, an agent in an elevated shell reads any profile on any disk without a prompt of its own.",
+        "A destination on a drive letter mapped to a share is judged like a local one where it can be: walked by its names, never through a link, the share's folder identity (its server's file id) bound in the pre-flight with the share it leads to. A share this PC serves itself is judged as the local volume it serves (found by its volume serial, nothing resolved): the source's own disk through a share is refused (same_disk).",
     ],
     values: &[("start_by", START_BY_VALUES), ("verdict", VERDICT_VALUES), ("why_not", WHY_NOT_VALUES), ("warnings", WARNING_VALUES), ("kind", KIND_VALUES), ("state", SIZE_STATE_VALUES)],
     ..Cmd::EMPTY
@@ -188,13 +202,13 @@ const JOBS: Cmd = Cmd {
         core::private("Also give the disks' and volumes' serial numbers kept with each job (withheld names them)."),
     ],
     examples: &["jobs", "jobs --private --limit 5"],
-    result: "summary (counts only), jobs [ { id, usable (false: the job's file could not be read as one: damage says why, detail Windows' words or a fixed phrase for why it is no job file, never its text; nothing else is given for it and nothing is repaired), status (of status_values), kind (of kind_values), label (what the window calls the source: a profile's or volume's name, or a folder's), created, ended, this_pc (the job was started on this PC), helper (started with administrator rights: resuming it needs them again; this command line will never resume such a job), settings (program settings, saved passwords included, are part of the copy), source { volume_label, disk_model, disk_serial and volume_serial (with --private) }, destination { display (the job's folder on the destination, as the job file has it: outside text, every control or invisible character written visibly as \\u{...}, cut at 1024 characters), display_escaped, display_cut, unproven (started although the disks could not be told apart), disk_model, disk_serial and volume_serial (with --private) }, records (true: the job's list of every file it walked and its log, the customer's file names, are in VibeRescue's data folder; they go when the job ends, or with the window's Stop or Forget), damaged_records, progress { files_walked, files_done } (an unfinished job's, from its records) or null, progress_state (of progress_state_values), in_use (of in_use_values: no, no window or copy has the job open; unknown, its lock file is there, held by a window or left by a power cut: the lock is never opened to tell), resumable (VibeRescue's window would offer to resume it and nothing may have it open now), not_resumable (of not_resumable_values, or null: ended; other_pc; records, its records are missing or damaged; may_be_open, its lock file is there), resume_by (of resume_by_values, or null: window, or window_admin with one administrator prompt), command_line (true: this command line's resume takes it: unfinished, this PC's, its records there, no administrator rights, a local destination, started with the disks told apart; it still answers busy while anyone holds it) } ], jobs_total, more, withheld. Times are local RFC 3339 with the offset.",
+    result: "summary (counts only), jobs [ { id, usable (false: the job's file could not be read as one: damage says why, detail Windows' words or a fixed phrase for why it is no job file, never its text; nothing else is given for it and nothing is repaired), status (of status_values), kind (of kind_values), label (what the window calls the source: a profile's or volume's name, or a folder's), created, ended, this_pc (the job was started on this PC), helper (started with administrator rights: resuming it needs them again; this command line resumes such a job only from an elevated shell), settings (program settings, saved passwords included, are part of the copy), source { volume_label, disk_model, disk_serial and volume_serial (with --private) }, destination { display (the job's folder on the destination, as the job file has it: outside text, every control or invisible character written visibly as \\u{...}, cut at 1024 characters), display_escaped, display_cut, unproven (started although the disks could not be told apart), disk_model, disk_serial and volume_serial (with --private) }, records (true: the job's list of every file it walked and its log, the customer's file names, are in VibeRescue's data folder; they go when the job ends, or with the window's Stop or Forget), damaged_records, progress { files_walked, files_done } (an unfinished job's, from its records) or null, progress_state (of progress_state_values), in_use (of in_use_values: no, no window or copy has the job open; unknown, its lock file is there, held by a window or left by a power cut: the lock is never opened to tell), resumable (VibeRescue's window would offer to resume it and nothing may have it open now), not_resumable (of not_resumable_values, or null: ended; other_pc; records, its records are missing or damaged; may_be_open, its lock file is there), resume_by (of resume_by_values, or null: window, or window_admin with one administrator prompt), command_line (true: this command line's resume, end and forget take it: unfinished, this PC's, its records there, and no administrator rights, or this shell elevated with its backup privilege on; in an elevated shell, only a job an elevated run of this command line recorded; it still answers busy while anyone holds it) } ], jobs_total, more, withheld. Times are local RFC 3339 with the offset.",
     values: &[("status", STATUS_VALUES), ("kind", KIND_VALUES), ("progress_state", PROGRESS_STATE_VALUES), ("damage", DAMAGE_VALUES), ("in_use", IN_USE_VALUES), ("not_resumable", NOT_RESUMABLE_VALUES), ("resume_by", RESUME_BY_VALUES)],
     ..Cmd::EMPTY
 };
 
 /// What `run` and `resume` answer (and a background run's file at its end).
-const RUN_RESULT: &str = "summary (counts, sizes and the job's id; never a name from the disk), state (of state_values: finished, every tier and both passes done; stopped, at --max or by stop, the job kept: resume carries on; paused, the engine paused for its source or destination and the run ended there, the job kept; failed), pause_reason (of pause_reason_values, or null), job { id, label (what the window calls the source), kind, folder (the job folder made on the destination), created, resumable }, check (the check id it started from; null for resume), totals { files, done, partly, deferred (left for pass 2), not_copied, needs_admin (items this account may not read, never copied by this command line: each counted, the window's report names them), bytes_total, bytes_done, bytes_written }, resumed (resume only: { redone (files the record said done that the destination does not hold as recorded: copied again), temps_listed (parts of the job's own record found), temps_unlisted (part or sidecar names its record does not name: left alone, never deleted), temps_scan_cut }), refused_writes (the engine's calls the destination refused: a name outside the job folder, a link met in it, a part the run did not make), report ({ file, written, names, not_written } or null), settings (program settings, saved passwords included, are part of the copy), elapsed_ms, withheld. error.code partial (state time_limit, stopped, a pause_reason, needs_skip_denied) when the job is kept unfinished.";
+const RUN_RESULT: &str = "summary (counts, sizes and the job's id; never a name from the disk), state (of state_values: finished, every tier and both passes done; stopped, at --max or by stop, the job kept: resume carries on; paused, the engine paused for its source or destination and the run ended there, the job kept; failed), pause_reason (of pause_reason_values, or null), job { id, label (what the window calls the source), kind, folder (the job folder made on the destination), created, resumable }, check (the check id it started from; null for resume), backup_privilege (true: this shell is elevated and read with its backup privilege), totals { files, done, partly, deferred (left for pass 2), not_copied, needs_admin (items this shell may not read, not copied: each counted, the window's report names them), bytes_total, bytes_done, bytes_written }, resumed (resume only: { redone (files the record said done that the destination does not hold as recorded: copied again), temps_listed (parts of the job's own record found), temps_unlisted (part or sidecar names its record does not name: left alone, never deleted), temps_scan_cut }), refused_writes (the engine's calls the destination refused: a name outside the job folder, a link met in it, a part the run did not make), report ({ file, written, names, not_written } or null), settings (program settings, saved passwords included, are part of the copy), elapsed_ms, withheld. error.code partial (state time_limit, stopped, a pause_reason, needs_skip_denied) when the job is kept unfinished.";
 
 const RUN_OPTIONS: &[Opt] = &[
     Opt::flag("--skip-denied", "Go on without the folders of the source this account may not read (another user's profile on a volume): required when the check found such folders; without it a run that meets another user's profile stops before its first file."),
@@ -204,18 +218,23 @@ const RUN_OPTIONS: &[Opt] = &[
     core::private("Also the names of the files not copied and the disk's serial in the report (withheld names what was left out)."),
 ];
 
+/// The disks statement of `resume` and `end`: the window's Resume anyway.
+const DISKS_DIFFER_RESUME: Opt = Opt::flag("--disks-differ", "You state that the destination is still on another physical disk than the source when Windows cannot tell them apart any more, and that a destination disk which reports another hardware serial now (a USB dock reports its own) is the disk the rescue started on: the window's Resume anyway. The job keeps the statement, as in the window. A destination Windows proves is on the source's disk stays refused.");
+
+const RESUME_OPTIONS: &[Opt] = &[RUN_OPTIONS[0], RUN_OPTIONS[1], RUN_OPTIONS[2], RUN_OPTIONS[3], RUN_OPTIONS[4], DISKS_DIFFER_RESUME];
+
 const RUN: Cmd = Cmd {
     name: "run",
-    purpose: "Start the rescue a saved check judged: the source and the destination are walked and judged again, a new job folder is made in the destination, and VibeRescue's own copy runs (the window's engine, without administrator rights) until it is done, --max, or a pause for a disk. It only reads the source; nothing there is ever changed.",
+    purpose: "Start the rescue a saved check judged: the source and the destination are walked and judged again, a new job folder is made in the destination, and VibeRescue's own copy runs (the window's engine; in an elevated shell with its backup privilege) until it is done, --max, or a pause for a disk. It only reads the source; nothing there is ever changed.",
     args: &[Arg { name: "check", ty: Type::Text("check id"), required: true, many: false, meaning: "The check_id a check answered (16 hex digits). It binds the source and the destination by identity, starts one rescue only, and is taken for a day after the check." }],
     options: RUN_OPTIONS,
     needs: &[("--customer", "--report")],
     examples: &["run 3f2a91c04b7e5d18", "run 3f2a91c04b7e5d18 --report F:\\Rescue\\ola.html --customer \"Ola Nordmann\""],
     result: RUN_RESULT,
     notes: &[
-        "Everything check refuses is refused again here (state words): the same disk (same_disk), the Windows volume (system_volume), a cloud folder (cloud_folder), inside the source (inside_source) or holding it (holds_source), VibeRescue's own folders (own_folder), a network drive (network_drive), the disk VibeRescue runs from (exe_disk), disks Windows cannot tell apart (needs_window), less free space than the check counted (not_enough_space), another user's source (needs_admin); a source or destination that is not the one the check judged is changed; a check older than a day is expired, made on another PC other_pc, used already used.",
-        "The job folder (VibeRescue <date> <label>, or with (2) when one is there) is made inside the destination by its handle and held for the whole run, so neither it nor any folder above it can be renamed or swapped meanwhile; every folder and file of the copy is made inside it by handle, never through a link, each file under its part name and renamed into place, never over another file. One rescue runs at a time (busy, state cap), and one per source disk (busy, checking).",
-        "The job's record (rescue-<id>.json, .files and .log in VibeRescue's data folder) is the window's: VibeRescue's window shows and resumes the job, and its file list and log go when the job ends, as in the window. Started from an elevated shell, the job is saved as needing administrator rights (the window resumes it; this command line never does).",
+        "Everything check refuses is refused again here (state words): the same disk (same_disk), a cloud folder whose contents are not on this disk (cloud_folder), inside the source (inside_source) or holding it (holds_source), VibeRescue's own folders (own_folder), a source on a network drive (network_drive), the disk VibeRescue runs from (exe_disk), disks Windows cannot tell apart when the check was not given --disks-differ (unproven), less free space than the check counted (not_enough_space), another user's source in a shell that is not elevated (needs_admin); a source or destination that is not the one the check judged (another folder, or a drive letter that now leads to another share) is changed; a check older than a day is expired, made on another PC other_pc, used already used. In an elevated shell a check must be one an elevated shell made and bound (bound true): any other, or one whose file changed since, is check_unbound (any program of this account can write VibeRescue's data folder, so a check there alone never decides what an elevated run reads or where it writes); the binding is used up by the run.",
+        "The job folder (VibeRescue <date> <label>, or with (2) when one is there) is made inside the destination by its handle and held for the whole run, so neither it nor any folder above it can be renamed or swapped meanwhile; every folder and file of the copy is made inside it by handle, never through a link, each file under its part name and renamed into place, never over another file. On a share the same calls go to the share's server, which keeps the hold and the names as Windows' own file server does. One rescue runs at a time (busy, state cap), and one per source disk (busy, checking).",
+        "The job's record (rescue-<id>.json, .files and .log in VibeRescue's data folder) is the window's: VibeRescue's window shows and resumes the job, and its file list and log go when the job ends, as in the window. Started from an elevated shell, the job is saved as needing administrator rights (the window asks for them at a resume; this command line resumes it from an elevated shell).",
     ],
     values: &[("state", RUN_STATE_VALUES), ("pause_reason", PAUSE_VALUES)],
     startable: true,
@@ -226,20 +245,52 @@ const RUN: Cmd = Cmd {
 
 const RESUME: Cmd = Cmd {
     name: "resume",
-    purpose: "Carry on with an unfinished rescue job (jobs lists them; command_line true): one this command line started, or one VibeRescue's window started without administrator rights that nobody holds now. The window's own resume steps, everything proved again: the job's lock, the source found by its volume serial, root folder and label, the destination's job folder by its name and marker, the record replayed.",
+    purpose: "Carry on with an unfinished rescue job (jobs lists them; command_line true): one this command line started, or one VibeRescue's window started that nobody holds now (one started with administrator rights from an elevated shell). The window's own resume steps, everything proved again: the job's lock, the source found by its volume serial, root folder and label, the destination's volume or share and its job folder by its name and marker, the record replayed.",
     args: &[Arg { name: "job", ty: Type::Text("job id"), required: true, many: false, meaning: "The job's id as jobs lists it (12 hex digits)." }],
-    options: RUN_OPTIONS,
+    options: RESUME_OPTIONS,
     needs: &[("--customer", "--report")],
-    examples: &["resume 3f2a91c04b7e", "resume 3f2a91c04b7e --max 30m"],
+    examples: &["resume 3f2a91c04b7e", "resume 3f2a91c04b7e --max 30m", "resume 3f2a91c04b7e --disks-differ"],
     result: RUN_RESULT,
     notes: &[
-        "Refused (state words): window_admin (the job reads its source with administrator rights: the window resumes it), needs_window (a share destination, disks that could not be told apart, a destination disk with another hardware serial), open_in_window (busy: a window or another command line holds the job), ended, other_pc, records (its records are missing or damaged), source_gone (the source the job started from is not here), not_same_dest (the job folder or its marker is not there), and every refusal run gives.",
+        "Refused (state words): window_admin (the job reads its source with administrator rights and this shell is not elevated), unproven (Windows cannot tell the two disks apart now, though it could at the start: --disks-differ says they differ), other_serial (the destination's disk reports another hardware serial than at the start: --disks-differ says it is that disk), open_in_window (busy: a window or another command line holds the job), ended, other_pc, records (its records are missing or damaged), source_gone (the source the job started from is not here), not_same_dest (another volume or share, or the job folder or its marker is not there), and every refusal run gives. A job started although the disks could not be told apart goes on without asking again, as in the window. In an elevated shell (resume and end alike) only a job an elevated run of this command line started goes on: its source's and job folder's identities, kept then in VibeRescue's administrators-only record (HKLM\\\\SOFTWARE\\\\VibeRescue\\\\CommandLine), are proved again (no_record when there is none, changed when they differ); any other job is resumed from a shell that is not elevated, or in the window.",
         "A file the record says is done is skipped only when the destination holds it at its recorded name with its recorded size; otherwise it is copied again, under a numbered name when its name is taken. The source is never read to decide. A part found in place goes on from what its sidecar proves (the destination is read back, never the source). Only parts of this job's own pattern that its record names are ever deleted or cut; any other part or sidecar name is left alone and counted (temps_unlisted).",
     ],
     values: &[("state", RUN_STATE_VALUES), ("pause_reason", PAUSE_VALUES)],
     startable: true,
     ends: true,
     default_notes: &[("--max", "110s; under start: 24h")],
+    ..Cmd::EMPTY
+};
+
+/// A job's id, the one argument of `end`, `forget` and `delete-job`.
+const JOB_ARG: Arg = Arg { name: "job", ty: Type::Text("job id"), required: true, many: false, meaning: "The job's id as jobs lists it (12 hex digits)." };
+
+const END: Cmd = Cmd {
+    name: "end",
+    purpose: "End an unfinished rescue job as VibeRescue's window's Stop ends it: the job is resumed for a moment with everything proved again (as resume proves it: its lock, the source found, the destination's job folder by its marker) and stopped at once, so the engine deletes the parts of the files it had not finished (this job's own part names only) and saves the job as stopped; its file list and log then go, as at every job's end. What was copied stays.",
+    args: &[JOB_ARG],
+    options: &[DISKS_DIFFER_RESUME],
+    examples: &["end 3f2a91c04b7e"],
+    result: "summary, state (stopped: the job's file says it ended), job { id, label, kind, folder }, backup_privilege, parts_removed (parts and sidecars of unfinished files that went), parts_left (parts and sidecars of the job's pattern still in its folder: another job's or ones its record does not name, never deleted), records_deleted (true: its file list and log are gone), elapsed_ms. Refused as resume refuses (window_admin, unproven, other_serial, open_in_window, ended, other_pc, records, source_gone, not_same_dest); a job whose source is not here cannot be ended this way: forget lets it go instead.",
+    notes: &["The window offers Stop only while a job runs, with its source and destination there; this is that Stop, for a job that waits. A part deleted is the unfinished copy of a file the rescue had not saved yet: the file itself was never saved, and resuming instead would carry on from it."],
+    ..Cmd::EMPTY
+};
+
+const FORGET: Cmd = Cmd {
+    name: "forget",
+    purpose: "Let an unfinished rescue job go as VibeRescue's window's Forget it does: its job file is saved as stopped (so it is never offered or resumed again) and its file list and log are deleted. Nothing on the source or the destination is touched: what was copied and any unfinished parts stay in the job folder.",
+    args: &[JOB_ARG],
+    examples: &["forget 3f2a91c04b7e"],
+    result: "summary, job { id, label, kind }, status (stopped), records_deleted (how many of the job's record files went: its file list, log, their kept-aside copies and the command line's record of placed files). Refused: ended, other_pc, damaged (its job file is not in shape: nothing is changed), open_in_window (busy: a window or a run holds it), records (a record file is not a plain file of VibeRescue's own: nothing deleted).",
+    ..Cmd::EMPTY
+};
+
+const DELETE_JOB: Cmd = Cmd {
+    name: "delete-job",
+    purpose: "Delete a rescue job's file from VibeRescue's data folder, as the window's Delete does: the job file (the customer's name if one was typed, both disks, where it went) and any record files of it that are left. A job that still says unfinished but that nothing holds (a crash left it so) is deleted too, as the window deletes it, and can then never be resumed. Nothing copied is touched.",
+    args: &[JOB_ARG],
+    examples: &["delete-job 3f2a91c04b7e"],
+    result: "summary, job { id, label }, deleted (true: the job file is gone), records_deleted (how many record files of it went too), records_left (record files that could not be deleted: not a plain file of VibeRescue's own; error.code partial, state records, when any). Refused: other_pc, damaged, open_in_window (busy: a window or a run holds it), not_found.",
     ..Cmd::EMPTY
 };
 
@@ -324,11 +375,13 @@ const STATES: &[&str] = &[
     "dest_not_answering",
     "dest_unknown",
     "cloud_folder",
-    "system_volume",
     "inside_source",
     "holds_source",
     "same_disk",
-    "needs_window",
+    "unproven",
+    "other_serial",
+    "check_unbound",
+    "no_record",
     "not_enough_space",
     "window_admin",
     "open_in_window",
@@ -384,16 +437,16 @@ pub static APP: core::App = core::App {
     title: "VibeRescue",
     exe: "VibeRescue-cli.exe",
     version: crate::VERSION,
-    purpose: "Gets a person's files off a failing or foreign disk: finds the disks and user profiles, judges a planned rescue (whether the source can be read, how much is there, whether it fits and whether the destination may take it) and runs it with VibeRescue's own patient copy into a new folder on another disk, resumable, with a report of what could not be saved. It only ever reads the source.",
+    purpose: "Gets a person's files off a failing or foreign disk: finds the disks and user profiles, judges a planned rescue (whether the source can be read, how much is there, whether it fits and whether the destination may take it) and runs it with VibeRescue's own patient copy into a new folder on another disk or a share, resumable, with a report of what could not be saved; ends, forgets and deletes jobs as the window does. It only ever reads the source.",
     internal: INTERNAL,
-    servers: "(VibeRescue's command line takes no share path, only drive letters)",
-    commands: &[core::HELP, core::VERSION, SOURCES, CHECK, RUN, RESUME, JOBS, HISTORY, START, STATUS, STOP, RUNS, DETACHED],
+    servers: "(VibeRescue's command line takes no share path, only drive letters: a destination on a share through the drive letter mapped to it)",
+    commands: &[core::HELP, core::VERSION, SOURCES, CHECK, RUN, RESUME, END, FORGET, DELETE_JOB, JOBS, HISTORY, START, STATUS, STOP, RUNS, DETACHED],
     states: STATES,
     // A run file named by its path is read as an input file.
     reads_files: true,
     notes: &[
-        "It writes only a rescue: run and resume make one new job folder on the destination (by handle, never through a link, never over a file) and VibeRescue's own records; check saves its pre-flight; nothing on a source is ever written, renamed or deleted. It never opens a window, a dialog or a UAC prompt, never asks for administrator rights (no backup privilege, no helper, no raw disk access: elevated it does exactly the same, and a job started so is saved as needing them), never starts a program but its own background copy (start), and never changes the window's settings.",
-        "It sends nothing over the network (an --out or --report file put on a mapped network drive is written there): a source or a destination on a network drive is refused by the drive's type before anything opens it, and a share path by its text. VibeRescue's own folders are named without Windows checking them, and a profile kept on a server is never opened: every command but help, version and sources then answers profile_off_pc, and an output into those folders is refused (own_folder) by its text alone. Not elevated, it reads what this account may read; another user's profile is needs_admin.",
+        "It writes only a rescue: run and resume make one new job folder on the destination (by handle, never through a link, never over a file) and VibeRescue's own records; check saves its pre-flight; end deletes a job's unfinished parts in its own job folder as the window's Stop does; forget and delete-job change only VibeRescue's own records of a job; nothing on a source is ever written, renamed or deleted. It never opens a window, a dialog or a UAC prompt and never asks for administrator rights: no helper, no elevated copy of itself, no raw disk access. In a shell the person already elevated it turns on that token's backup privilege (the window's helper's own step) and reads what the window reads after its one prompt, another user's profile included; a job started so is saved as needing administrator rights, as the window saves one. An elevated shell also writes VibeRescue's administrators-only record, HKLM\\\\SOFTWARE\\\\VibeRescue\\\\CommandLine (made by it, Administrators and SYSTEM write, Users read): the checks it bound and the jobs it started, so that no unelevated program can steer an elevated run through VibeRescue's data folder. It never starts a program but its own background copy (start), and never changes the window's settings.",
+        "The network: a destination on a drive letter mapped to a share is written there, as the window writes a share it was given (an --out or --report file put on a mapped network drive is written there too); a source on a network drive is refused by the drive's type before anything opens it, and a share path given as text (\\\\server\\share) by its text; a job the window started on a share is resumed on that same share. Nothing else goes over the network. VibeRescue's own folders are named without Windows checking them, and a profile kept on a server is never opened: every command but help, version and sources then answers profile_off_pc, and an output into those folders is refused (own_folder) by its text alone. Not elevated, it reads what this account may read; another user's profile is needs_admin.",
         "A source may be a failing disk: one rescue runs at a time, and one lock per source disk keeps a check and a rescue of the same disk apart (busy, checking). check reads listings only, each with the window's own time limit and its cancel, never tries a read twice, and stops at --max; a rescue reads what the window's rescue reads, with the window's per-read limits and watchdog, and nothing more (no pre-read, no second pass of its own, no verify by reading the source again: each copy is checked by reading the destination back).",
         "Source files are opened for reading only, by handle, each proved to be the file the rescue's walk listed (its file id, size and last write; another is not copied, code 1006; a link on the way, code 4395): Windows may update their last-access time; nothing else on the source is written. Every output (--out, --report, start's --out) that would land on the source's disk is refused (inside_source, same_disk).",
         "Profile names and job labels are given (they are how a source is chosen); the name of a file or folder from inside a source is not, except the file a background run copies right now (status: current; the run file holds that relative path while the run goes, and it is cleared when the run ends or is settled; a run whose process is gone shows none) and, with --private, in a report: counts and sizes only. Disk and volume serial numbers only with --private (withheld names what was left out). Labels and names from the disk are cleaned and cut.",
@@ -424,6 +477,16 @@ pub type ProfilesFn = dyn Fn(&[Vol]) -> Option<Vec<Profile>>;
 pub type OneDiskFn = dyn Fn(&[u16], &[u16]) -> bool + Send + Sync;
 /// The window's pair check of a source and a destination.
 pub type PairFn = dyn Fn(&identity::Local, &Place) -> Verdict + Send + Sync;
+/// Whether a verbatim path is on the network.
+pub type NetworkFn = dyn Fn(&[u16]) -> bool + Send + Sync;
+/// A network folder looked at as itself: its identity and file system, or Windows' code.
+pub type NetFolderFn = dyn Fn(&[u16]) -> Result<(win::Ident, String), u32> + Send + Sync;
+/// The share a path leads to.
+pub type UncFn = dyn Fn(&[u16]) -> Option<Vec<u16>> + Send + Sync;
+/// The local volume of a volume serial.
+pub type SerialFn = dyn Fn(u64) -> Option<Vec<u16>> + Send + Sync;
+/// A root folder opened for a walk by handle.
+pub type RootFn = dyn Fn(&[u16]) -> Result<win::Handle, u32> + Send + Sync;
 /// A detached copy of this exe started with these arguments in this folder.
 pub type SpawnFn = dyn Fn(&[OsString], &Path) -> Result<crate::cli_runs::Process, String> + Send + Sync;
 
@@ -456,6 +519,22 @@ pub struct Disk {
     /// Whether two volumes (`\\?\Volume{...}\`) are, or share, one physical disk (the same
     /// volume, or disks in common, `identity::disks_of`): an output there is on the source's disk.
     pub one_disk: Box<OneDiskFn>,
+    /// Whether a verbatim path is on the network: a drive letter Windows' table says is mapped to
+    /// a share (`GetDriveTypeW`: nothing opened), or a share's own path (`on_network`).
+    pub network: Box<NetworkFn>,
+    /// A destination folder on a share looked at as itself (never followed): its identity (the
+    /// server's volume serial and file id) and its file system's name, or Windows' code
+    /// (`ERROR_STOPPED_ON_SYMLINK` for a link) (`net_folder`).
+    pub net_folder: Box<NetFolderFn>,
+    /// The share a mapped drive path leads to (`\\server\share\...`, `identity::mapped_unc`), or a
+    /// share path's own plain form (`unc_of`).
+    pub unc_of: Box<UncFn>,
+    /// The local volume whose serial a share reports: a share this PC serves itself
+    /// (`volume_of_serial`, the low 32 bits matching too; nothing resolved, nothing sent).
+    pub volume_of_serial: Box<SerialFn>,
+    /// The root of a share's drive letter (`\\?\X:\`) or of a share (`\\?\UNC\server\share\`)
+    /// opened as a folder for the walk by handle (`source::create`, read-only folder access).
+    pub open_root: Box<RootFn>,
 }
 
 /// Two volumes are one disk: the same volume, or physical disks in common.
@@ -486,6 +565,13 @@ pub struct Services {
     pub write: WriteFn,
     /// Whether the token is elevated (`cli_guard::elevation`); None: unreadable.
     pub elevated: Option<bool>,
+    /// The token's backup privilege turned on (`helper::enable_backup`, the window's helper's own
+    /// step), asked only when `elevated` is `Some(true)` (`admin_reads`); never a way to raise a
+    /// process.
+    pub backup: Box<dyn Fn() -> Result<(), u32> + Send + Sync>,
+    /// The admin-only record store (`HklmStore`; a fake in tests): a check made in an elevated
+    /// shell is bound there, a job an elevated run started is recorded there.
+    pub store: Box<dyn AdminStore>,
     /// Whether Windows, Program Files and the Startup folders are protected: unless the token
     /// clearly says it is not elevated.
     pub protect_system: bool,
@@ -514,6 +600,11 @@ impl Services {
             list_limit: crate::engine::Timing::real().list,
             pair: Box::new(identity::check_pair),
             one_disk: Box::new(one_disk),
+            network: Box::new(on_network),
+            net_folder: Box::new(net_folder),
+            unc_of: Box::new(unc_of),
+            volume_of_serial: Box::new(volume_of_serial),
+            open_root: Box::new(|p: &[u16]| crate::source::create(p, true, false)),
         };
         Services {
             disk: Arc::new(disk),
@@ -525,6 +616,8 @@ impl Services {
             pc: win::machine_guid(),
             write: Box::new(guard::write_output),
             elevated: guard::elevation(),
+            backup: Box::new(crate::helper::enable_backup),
+            store: Box::new(HklmStore),
             protect_system: guard::elevation() != Some(false),
             timing: crate::engine::Timing::real(),
             spawn: Box::new(crate::cli_runs::spawn_detached),
@@ -629,6 +722,75 @@ fn drive_type(letter: char) -> u32 {
     unsafe { GetDriveTypeW(root.as_ptr()) }
 }
 
+/// Whether this run reads with administrator rights: the shell the person started it in is
+/// already elevated and the token's backup privilege is now on (`Services::backup`, the window's
+/// helper's own step). Never asked of a token that is not clearly elevated; there is no route here
+/// to raise one (F6: no UAC prompt, no elevated copy of itself, no helper).
+pub fn admin_reads(s: &Services) -> bool {
+    s.elevated == Some(true) && (s.backup)().is_ok()
+}
+
+/// A verbatim path on the network: a share's own path, or a drive letter Windows' table of drives
+/// says is mapped to one (`GetDriveTypeW`: nothing is opened, nothing is sent).
+pub fn on_network(path: &[u16]) -> bool {
+    let p = win::plain(path);
+    if p.len() >= 2 && p[0] == win::BACKSLASH && p[1] == win::BACKSLASH {
+        return true;
+    }
+    p.len() >= 2 && p[1] == u16::from(b':') && char::from_u32(u32::from(p[0])).is_some_and(|c| c.is_ascii_alphabetic() && drive_type(c) == 4)
+}
+
+/// A destination folder on a share looked at as itself (`itself`: attributes only, never followed;
+/// a link is `ERROR_STOPPED_ON_SYMLINK`): its identity and its file system's name.
+pub fn net_folder(path: &[u16]) -> Result<(win::Ident, String), u32> {
+    let (id, fs) = itself_fs(path)?;
+    Ok((id.unwrap_or_default(), fs))
+}
+
+/// The share a path leads to: a mapped drive's (`identity::mapped_unc`, Windows' own answer from
+/// its table of connections), or a share path's own plain form.
+pub fn unc_of(path: &[u16]) -> Option<Vec<u16>> {
+    identity::mapped_unc(path).or_else(|| {
+        let p = win::plain(path);
+        (p.len() > 2 && p[0] == win::BACKSLASH && p[1] == win::BACKSLASH).then_some(p)
+    })
+}
+
+/// The local volume whose serial a share reports: a share this PC serves. Matched on the low 32
+/// bits too (a server that does not answer `FileIdInfo` gives the 32-bit serial, which is the low
+/// half of a local volume's 64-bit one): a near match counts as this PC (fail closed).
+pub fn volume_of_serial(serial: u64) -> Option<Vec<u16>> {
+    identity::volumes().into_iter().find(|g| win::open_meta(g).ok().and_then(|h| win::handle_ident(&h)).is_some_and(|id| id.serial != 0 && (id.serial == serial || id.serial as u32 == serial as u32)))
+}
+
+/// Where a destination folder on a share lives, as the window's `identity::place_of` tells it but
+/// with nothing resolved: a share whose volume serial is one of this PC's own volumes (`volume_of_serial`)
+/// is this PC serving that volume (judged as that local volume, so the source's own disk through
+/// a share is the same disk); a share whose server Windows' connection table names as this PC
+/// (its own names or a loopback literal, `identity::is_this_pc` with no lookup) is this PC too: an
+/// admin share `X$` is that drive's volume, any other must be found by its serial; anything else is
+/// another machine (`Place::Remote`). A serial of 0, or this PC by name with its volume not found,
+/// cannot be judged: `Err("dest_unknown")` (the window refuses that case too).
+pub fn net_place(disk: &Disk, ident: win::Ident, fs: String, unc: Option<Vec<u16>>) -> Result<Place, &'static str> {
+    if ident.serial == 0 {
+        return Err("dest_unknown");
+    }
+    let local = |guid: Vec<u16>| Place::Local(identity::Local { final_path: guid.clone(), disks: (disk.disks_of)(&guid), guid, ident, fs: fs.clone() });
+    if let Some(guid) = (disk.volume_of_serial)(ident.serial) {
+        return Ok(local(guid));
+    }
+    let unc = unc.unwrap_or_default();
+    if let Some((server, share)) = identity::unc_parts(&unc)
+        && identity::is_this_pc(&server, &identity::own_names(), &[], &[])
+    {
+        return match identity::admin_share(&share).and_then(|l| local_volume(l as u16)) {
+            Some(guid) => Ok(local(guid)),
+            None => Err("dest_unknown"),
+        };
+    }
+    Ok(Place::Remote { unc, fs })
+}
+
 /// A folder's listing by its own handle, the folder itself opened (never followed: it was found
 /// in its parent's listing as no link), the open and every read under the guard's limit.
 pub fn list_folder(path: &[u16], limit: Duration, g: &Guard) -> Result<Vec<Entry>, Fail> {
@@ -694,7 +856,7 @@ fn protected_with(own: Vec<PathBuf>, protect_system: bool) -> (Protected, Vec<Pa
 
 /// What Windows' drive table says a drive letter is (`QueryDosDeviceW` on `X:`: the table of this
 /// logon session, read locally; nothing is opened or contacted): its first target, as units.
-fn dos_target(letter: u16) -> Option<Vec<u16>> {
+pub(crate) fn dos_target(letter: u16) -> Option<Vec<u16>> {
     use windows_sys::Win32::Storage::FileSystem::QueryDosDeviceW;
     let name = [letter, u16::from(b':'), 0];
     let mut buf = vec![0u16; 1024];
@@ -747,7 +909,7 @@ fn share_key(p: &Path, table: &dyn Fn(u16) -> Option<Vec<u16>>) -> String {
 }
 
 /// `path` is one of `folders` or inside one, by text only (`share_key`, whole parts).
-fn inside_by_share(path: &Path, folders: &[PathBuf], table: &dyn Fn(u16) -> Option<Vec<u16>>) -> bool {
+pub(crate) fn inside_by_share(path: &Path, folders: &[PathBuf], table: &dyn Fn(u16) -> Option<Vec<u16>>) -> bool {
     let k = share_key(path, table);
     folders.iter().map(|f| share_key(f, table)).any(|f| !f.is_empty() && (k == f || k.strip_prefix(&f).is_some_and(|r| r.starts_with('\\'))))
 }
@@ -923,6 +1085,138 @@ impl Key {
     }
 }
 
+// ---------- the admin-only record store (the elevated-shell rule, 2026-11-26) ----------
+
+/// Records an elevated command keeps where no unelevated program of the account can write: what
+/// it bound (a check made in an elevated shell: its file's SHA-256) and what it started (a job run
+/// with an elevated token: its source's and job folder's identities). VibeRescue's helper keeps no
+/// store of its own (it is a pipe that opens files), so this is the smallest admin-only place:
+/// `HKLM\SOFTWARE\VibeRescue\CommandLine`, made by the elevated command with a protected DACL
+/// (Administrators and SYSTEM full, Users read). Unelevated, `put` fails and nothing asks it to.
+pub trait AdminStore: Send + Sync {
+    /// Writes one record (`check-<id>`, `job-<id>`).
+    fn put(&self, name: &str, value: &str) -> Result<(), u32>;
+    /// Reads one record.
+    fn get(&self, name: &str) -> Option<String>;
+    /// Reads one record and deletes it (a binding is used once). None: not there, or it could not
+    /// be deleted (then it is not used either).
+    fn take(&self, name: &str) -> Option<String>;
+}
+
+/// The store's key below HKLM.
+pub const STORE_KEY: &str = r"SOFTWARE\VibeRescue\CommandLine";
+
+/// The real store (`AdminStore`): the registry key `STORE_KEY`, its values REG_SZ.
+pub struct HklmStore;
+
+/// A record's text read from the store: at most this long.
+const RECORD_CAP: usize = 512;
+
+/// A protected DACL for the store's key: Administrators and SYSTEM full control, Users read; and
+/// the descriptor that holds it (the buffers live as long as the value).
+struct AdminOnly {
+    _sids: Vec<[u64; 9]>,
+    _acl: Vec<u64>,
+    sd: Box<windows_sys::Win32::Security::SECURITY_DESCRIPTOR>,
+}
+
+fn admin_only() -> Option<AdminOnly> {
+    use windows_sys::Win32::Security::{ACL, ACL_REVISION, AddAccessAllowedAceEx, CONTAINER_INHERIT_ACE, CreateWellKnownSid, InitializeAcl, InitializeSecurityDescriptor, OBJECT_INHERIT_ACE, SE_DACL_PROTECTED, SetSecurityDescriptorControl, SetSecurityDescriptorDacl, WinBuiltinAdministratorsSid, WinBuiltinUsersSid, WinLocalSystemSid};
+    use windows_sys::Win32::System::Registry::{KEY_ALL_ACCESS, KEY_READ};
+    let mut sids = vec![[0u64; 9]; 3];
+    for (sid, kind) in sids.iter_mut().zip([WinBuiltinAdministratorsSid, WinLocalSystemSid, WinBuiltinUsersSid]) {
+        let mut n = 72u32;
+        // SAFETY: a 72-byte buffer (any well-known SID fits in 68).
+        if unsafe { CreateWellKnownSid(kind, std::ptr::null_mut(), sid.as_mut_ptr().cast(), &mut n) } == 0 {
+            return None;
+        }
+    }
+    let mut acl = vec![0u64; 128];
+    let pacl = acl.as_mut_ptr() as *mut ACL;
+    let inherit = CONTAINER_INHERIT_ACE | OBJECT_INHERIT_ACE;
+    // SAFETY: a 1 KiB ACL buffer; three ACEs for the SIDs above.
+    unsafe {
+        if InitializeAcl(pacl, 1024, ACL_REVISION) == 0 {
+            return None;
+        }
+        for (sid, rights) in sids.iter_mut().zip([KEY_ALL_ACCESS, KEY_ALL_ACCESS, KEY_READ]) {
+            if AddAccessAllowedAceEx(pacl, ACL_REVISION, inherit, rights, sid.as_mut_ptr().cast()) == 0 {
+                return None;
+            }
+        }
+    }
+    let mut sd: Box<windows_sys::Win32::Security::SECURITY_DESCRIPTOR> = Box::new(unsafe { std::mem::zeroed() });
+    let psd = (&mut *sd as *mut windows_sys::Win32::Security::SECURITY_DESCRIPTOR).cast();
+    // SAFETY: a descriptor in our memory with the DACL above, protected from inheritance.
+    unsafe {
+        if InitializeSecurityDescriptor(psd, 1) == 0 || SetSecurityDescriptorDacl(psd, 1, pacl, 0) == 0 || SetSecurityDescriptorControl(psd, SE_DACL_PROTECTED, SE_DACL_PROTECTED) == 0 {
+            return None;
+        }
+    }
+    Some(AdminOnly { _sids: sids, _acl: acl, sd })
+}
+
+impl AdminStore for HklmStore {
+    fn put(&self, name: &str, value: &str) -> Result<(), u32> {
+        use windows_sys::Win32::Security::SECURITY_ATTRIBUTES;
+        use windows_sys::Win32::System::Registry::{HKEY_LOCAL_MACHINE, KEY_READ, KEY_SET_VALUE, REG_OPTION_NON_VOLATILE, REG_SZ, RegCreateKeyExW, RegSetValueExW};
+        let sec = admin_only().ok_or(windows_sys::Win32::Foundation::ERROR_INVALID_SECURITY_DESCR)?;
+        let sa = SECURITY_ATTRIBUTES { nLength: std::mem::size_of::<SECURITY_ATTRIBUTES>() as u32, lpSecurityDescriptor: (&*sec.sd as *const windows_sys::Win32::Security::SECURITY_DESCRIPTOR) as *mut _, bInheritHandle: 0 };
+        let path = win::z(&win::w(STORE_KEY));
+        let mut hk = std::ptr::null_mut();
+        let mut disposition = 0u32;
+        // SAFETY: a NUL-terminated path, the attributes above; the key is closed by `Key`.
+        let r = unsafe { RegCreateKeyExW(HKEY_LOCAL_MACHINE, path.as_ptr(), 0, std::ptr::null(), REG_OPTION_NON_VOLATILE, KEY_READ | KEY_SET_VALUE, &sa, &mut hk, &mut disposition) };
+        if r != 0 {
+            return Err(r);
+        }
+        let key = Key(hk);
+        let n = win::z(&win::w(name));
+        let v = win::z(&win::w(value));
+        // SAFETY: a NUL-terminated name and a REG_SZ of the given byte length on our key.
+        let r = unsafe { RegSetValueExW(key.0, n.as_ptr(), 0, REG_SZ, v.as_ptr().cast(), (v.len() * 2) as u32) };
+        if r == 0 { Ok(()) } else { Err(r) }
+    }
+
+    fn get(&self, name: &str) -> Option<String> {
+        use windows_sys::Win32::System::Registry::HKEY_LOCAL_MACHINE;
+        let key = Key::open(HKEY_LOCAL_MACHINE, STORE_KEY)?;
+        key.text_units(&win::w(name)).map(|u| win::lossy(&u)).filter(|t| t.chars().count() <= RECORD_CAP)
+    }
+
+    fn take(&self, name: &str) -> Option<String> {
+        use windows_sys::Win32::System::Registry::{HKEY_LOCAL_MACHINE, KEY_READ, KEY_SET_VALUE, RegDeleteValueW, RegOpenKeyExW};
+        let mut hk = std::ptr::null_mut();
+        let path = win::z(&win::w(STORE_KEY));
+        // SAFETY: open for reading and deleting a value; closed by `Key`.
+        if unsafe { RegOpenKeyExW(HKEY_LOCAL_MACHINE, path.as_ptr(), 0, KEY_READ | KEY_SET_VALUE, &mut hk) } != 0 {
+            return None;
+        }
+        let key = Key(hk);
+        let value = key.text_units(&win::w(name)).map(|u| win::lossy(&u)).filter(|t| t.chars().count() <= RECORD_CAP)?;
+        let n = win::z(&win::w(name));
+        // SAFETY: a NUL-terminated value name on our key.
+        (unsafe { RegDeleteValueW(key.0, n.as_ptr()) } == 0).then_some(value)
+    }
+}
+
+/// The shell is elevated, or cannot tell (`cli_guard::elevation` unreadable): the elevated-shell
+/// rule applies (fail closed). An elevated token reads other users' folders by itself (the
+/// Administrators group), with the backup privilege more so.
+pub fn elevated_shell(s: &Services) -> bool {
+    s.elevated != Some(false)
+}
+
+/// A pre-flight's binding record: `<SHA-256 of the file's bytes, hex>`.
+pub fn check_record(id: &str) -> String {
+    format!("check-{id}")
+}
+
+/// A job's admin-side record: `<source serial> <source root id> <job folder serial> <job folder id>`.
+pub fn job_record(id: &str) -> String {
+    format!("job-{id}")
+}
+
 // ---------- the patient world: every call to a disk under the watchdog and the deadline ----------
 
 /// The time an operation gets: its own limit, never past the deadline (at least 1 ms).
@@ -956,8 +1250,13 @@ impl Patient {
 /// error (access denied for another user's folder, which `identity::locate` then finds through
 /// its parent's listing, following nothing).
 pub fn itself(path: &[u16]) -> Result<Option<win::Ident>, u32> {
+    itself_fs(path).map(|(id, _)| id)
+}
+
+/// `itself`, and the file system's name of the volume or share it is on (from the same handle).
+fn itself_fs(path: &[u16]) -> Result<(Option<win::Ident>, String), u32> {
     use windows_sys::Win32::Foundation::ERROR_STOPPED_ON_SYMLINK;
-    use windows_sys::Win32::Storage::FileSystem::{CreateFileW, FILE_ATTRIBUTE_TAG_INFO, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_READ_ATTRIBUTES, GetFileInformationByHandleEx, OPEN_EXISTING};
+    use windows_sys::Win32::Storage::FileSystem::{CreateFileW, FILE_ATTRIBUTE_TAG_INFO, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_READ_ATTRIBUTES, GetFileInformationByHandleEx, GetVolumeInformationByHandleW, OPEN_EXISTING};
     let p = win::z(path);
     // SAFETY: a NUL-terminated path; attributes only, the thing itself; the handle is owned below.
     let h = win::Handle::valid(unsafe { CreateFileW(p.as_ptr(), FILE_READ_ATTRIBUTES, crate::source::SHARE_ALL, std::ptr::null(), OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, std::ptr::null_mut()) }).ok_or_else(win::last_error)?;
@@ -970,7 +1269,14 @@ pub fn itself(path: &[u16]) -> Result<Option<win::Ident>, u32> {
     if t.FileAttributes & 0x400 != 0 && t.ReparseTag & 0x2000_0000 != 0 {
         return Err(ERROR_STOPPED_ON_SYMLINK);
     }
-    Ok(win::handle_ident(&h))
+    let mut name = [0u16; 64];
+    // SAFETY: the open handle and a buffer for the file system's name; the rest not asked for.
+    let fs = if unsafe { GetVolumeInformationByHandleW(h.0, std::ptr::null_mut(), 0, std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut(), name.as_mut_ptr(), name.len() as u32) } != 0 {
+        win::lossy(&name[..name.iter().position(|&c| c == 0).unwrap_or(0)])
+    } else {
+        String::new()
+    };
+    Ok((win::handle_ident(&h), fs))
 }
 
 /// An open of the engine's that follows a link at the last step (`identity::local_place`, through
@@ -1061,11 +1367,7 @@ impl World for Patient {
     }
 
     fn is_network(&self, path: &[u16]) -> bool {
-        let p = win::plain(path);
-        if p.len() >= 2 && p[0] == win::BACKSLASH && p[1] == win::BACKSLASH {
-            return true;
-        }
-        p.len() >= 2 && p[1] == u16::from(b':') && char::from_u32(u32::from(p[0])).is_some_and(|c| drive_type(c) == 4)
+        on_network(path)
     }
 
     fn find_source(&self, _serial: u64, _root_id: &str, _label: &str, _rel: &[u16]) -> Option<(Vec<u16>, Vec<u16>)> {
@@ -1301,10 +1603,16 @@ pub fn inside_any(path: &Path, roots: &[PathBuf]) -> bool {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Line {
     Sources { private: bool },
-    Check { source: OsString, to: OsString, max: Duration, private: bool },
+    Check { source: OsString, to: OsString, max: Duration, private: bool, disks_differ: bool },
     Jobs { private: bool },
     /// `run <check id>`, `resume <job>` (`check` is false), foreground, started or the copy.
     Rescue { id: String, check: bool, opts: RunLine },
+    /// `end <job>`: the window's Stop.
+    End { job: String, disks_differ: bool },
+    /// `forget <job>`: the window's Forget it.
+    Forget(String),
+    /// `delete-job <job>`: the window's Delete at a job's end.
+    DeleteJob(String),
     History { limit: usize },
     Status(OsString),
     Stop(String),
@@ -1320,6 +1628,8 @@ pub struct RunLine {
     pub customer: Option<String>,
     pub private: bool,
     pub max: Duration,
+    /// `resume --disks-differ`: the window's Resume anyway (never on `run`: its check binds it).
+    pub disks_differ: bool,
 }
 
 /// A parsed line as VibeRescue's own: `check`'s `--to` is required; a run's id is a check id, a
@@ -1332,7 +1642,18 @@ pub fn line(p: &core::Parsed) -> Result<Line, Usage> {
             let Some(to) = p.text("--to") else {
                 return Err(core::usage(&APP, Some(CHECK.name), &format!("check needs --to, the destination folder, for example: {} {}.", APP.exe, CHECK.examples[0]), None));
             };
-            Line::Check { source: p.args[0].clone(), to: to.to_os_string(), max: p.duration("--max").unwrap_or(Duration::from_secs(110)), private: p.flag("--private") }
+            Line::Check { source: p.args[0].clone(), to: to.to_os_string(), max: p.duration("--max").unwrap_or(Duration::from_secs(110)), private: p.flag("--private"), disks_differ: p.flag("--disks-differ") }
+        }
+        name @ ("end" | "forget" | "delete-job") => {
+            let id = p.args[0].to_str().map(str::to_string).unwrap_or_default();
+            if !crate::companion_run::is_job_id(&id) {
+                return Err(core::usage(&APP, Some(name), &format!("{name} takes a job's id as jobs lists it (12 lower-case hex digits), for example: {} {name} 3f2a91c04b7e.", APP.exe), Some(p.args[0].as_os_str())));
+            }
+            match name {
+                "end" => Line::End { job: id, disks_differ: p.flag("--disks-differ") },
+                "forget" => Line::Forget(id),
+                _ => Line::DeleteJob(id),
+            }
         }
         name @ ("run" | "resume") => {
             let check = name == "run";
@@ -1348,7 +1669,7 @@ pub fn line(p: &core::Parsed) -> Result<Line, Usage> {
                 return Err(core::usage(&APP, Some(name), "--max in the foreground is at most 1h; start runs a rescue in the background for up to a day.", None));
             }
             let customer = p.text("--customer").map(|c| crate::text::clean_max(&c.to_string_lossy(), 120));
-            Line::Rescue { id, check, opts: RunLine { skip_denied: p.flag("--skip-denied"), customer, private: p.flag("--private"), max } }
+            Line::Rescue { id, check, opts: RunLine { skip_denied: p.flag("--skip-denied"), customer, private: p.flag("--private"), max, disks_differ: !check && p.flag("--disks-differ") } }
         }
         "history" => Line::History { limit: p.number("--limit").unwrap_or(20) as usize },
         "status" => Line::Status(p.args[0].clone()),
@@ -1430,29 +1751,48 @@ pub fn execute(args: &[OsString], s: &Services) -> (String, i32) {
     let _ = STATE_DIR.set(s.folders.state.clone());
     core::execute(&APP, args, &world, prepare, |l: Line, call: &Call| {
         let by = call.parsed().started_by();
+        // The commands that read a source (or end a job, which proves it again) read with the
+        // elevated shell's backup privilege when there is one; `start` itself reads nothing (its
+        // background copy turns it on in its own process).
+        // (`jobs` asks too: whether an admin job's resume would read is whether the privilege is
+        // really there.)
+        let reads = matches!(l, Line::Sources { .. } | Line::Check { .. } | Line::End { .. } | Line::Jobs { .. }) || (matches!(l, Line::Rescue { .. }) && by != Some("start"));
+        let admin = reads && !s.dev_home_required && !state_off_pc && admin_reads(s);
         match l {
             // Live checks only: a dev-hooks build never touches the real profile's folders.
             Line::Other => Outcome { result: None, error: None },
             _ if s.dev_home_required => Outcome::fail(Failure::refused("This build is for live checks only and needs its dev home, so nothing was read or written.", "dev_home")),
             _ if state_off_pc && !matches!(l, Line::Sources { .. }) => Outcome::fail(Failure::refused("VibeRescue's own folder is not on this PC (this user's profile is kept on a server), so nothing was read or written there.", PROFILE_OFF_PC)),
             Line::Sources { private } => sources(private, s, call),
-            Line::Check { source, to, max, private } => {
+            Line::Check { source, to, max, private, disks_differ } => {
                 crate::companion_run::prune_orphans(&s.folders.state);
-                check(&source, &to, max, private, s, call)
+                check(&source, &to, CheckWant { max, private, disks_differ, admin }, s, call)
+            }
+            Line::End { job, disks_differ } => {
+                crate::companion_run::prune_orphans(&s.folders.state);
+                crate::companion_run::end(s, &call.world.protected, &job, disks_differ, admin)
+            }
+            Line::Forget(job) => {
+                crate::companion_run::prune_orphans(&s.folders.state);
+                crate::companion_run::forget(s, &job)
+            }
+            Line::DeleteJob(job) => {
+                crate::companion_run::prune_orphans(&s.folders.state);
+                crate::companion_run::drop_job(s, &job)
             }
             Line::Jobs { private } => {
                 crate::companion_run::prune_orphans(&s.folders.state);
-                jobs(private, s, call)
+                jobs(private, s, call, admin)
             }
             Line::History { limit } => {
                 crate::companion_run::prune_orphans(&s.folders.state);
                 history(limit, s, call)
             }
             Line::Rescue { .. } if by == Some("start") => start_cmd(&l, call, s),
-            Line::Rescue { .. } if by == Some(CHILD) => detached(&l, call, s),
+            Line::Rescue { .. } if by == Some(CHILD) => detached(&l, call, s, admin),
             Line::Rescue { id, check, opts } => {
                 crate::companion_run::prune_orphans(&s.folders.state);
-                foreground(&id, check, &opts, call, s)
+                foreground(&id, check, &opts, call, s, admin)
             }
             Line::Status(arg) => {
                 crate::companion_run::prune_orphans(&s.folders.state);
@@ -1604,20 +1944,20 @@ fn letter_of_volume(guid: &[u16]) -> Option<Option<char>> {
 // ---------- run and resume in the foreground ----------
 
 /// What a rescue line asks for, as the writer takes it (the report file core checked).
-fn want_of(opts: &RunLine, call: &Call) -> crate::companion_run::Want {
-    crate::companion_run::Want { skip_denied: opts.skip_denied, report: call.file("--report").map(|f| (f.path.clone(), opts.customer.clone().unwrap_or_default())), private: opts.private, max: opts.max }
+fn want_of(opts: &RunLine, call: &Call, admin: bool) -> crate::companion_run::Want {
+    crate::companion_run::Want { skip_denied: opts.skip_denied, report: call.file("--report").map(|f| (f.path.clone(), opts.customer.clone().unwrap_or_default())), private: opts.private, max: opts.max, disks_differ: opts.disks_differ, admin }
 }
 
 /// `run <check id>` / `resume <job>` in the foreground: one rescue at a time (the cap's slot held
 /// for the run), to its end or `--max`.
-fn foreground(id: &str, check: bool, opts: &RunLine, call: &Call, s: &Services) -> Outcome<J> {
+fn foreground(id: &str, check: bool, opts: &RunLine, call: &Call, s: &Services, admin: bool) -> Outcome<J> {
     let cfg = runs_config(&s.folders.state, s.elevated);
     let host = RunHost { s, call };
     let _slot = match crate::cli_runs::foreground_slot(&cfg) {
         Ok(f) => f,
         Err(r) => return Outcome::fail(crate::cli_runs::Host::refuse(&host, r)),
     };
-    let want = want_of(opts, call);
+    let want = want_of(opts, call, admin);
     let stop = || false;
     let mut sink = |_: &crate::companion_run::Now| {};
     let hooks = crate::companion_run::Hooks { stop: &stop, progress: &mut sink };
@@ -2027,7 +2367,7 @@ fn run_stamp() -> String {
 /// the rescue with progress in its run file, a heartbeat, and a stop looked for between the
 /// engine's events: a stop ends it as the window's close does, the job kept unfinished. Its stdout
 /// is nobody's: the run file is its answer.
-fn detached(l: &Line, call: &Call, s: &Services) -> Outcome<J> {
+fn detached(l: &Line, call: &Call, s: &Services, admin: bool) -> Outcome<J> {
     let Line::Rescue { id: what, check, opts } = l else { return Outcome::fail(Failure::new("internal", INTERNAL)) };
     let p = call.parsed();
     let bad = || Outcome::fail(core::usage(&APP, None, "The background run was started with arguments it cannot read.", None).into());
@@ -2103,7 +2443,7 @@ fn detached(l: &Line, call: &Call, s: &Services) -> Outcome<J> {
             run_save(&file, &g);
         }
     };
-    let want = want_of(opts, call);
+    let want = want_of(opts, call, admin);
     let hooks = crate::companion_run::Hooks { stop: &stop, progress: &mut progress };
     let out = if *check { crate::companion_run::run(s, &call.world.protected, what, &want, hooks) } else { crate::companion_run::resume(s, &call.world.protected, what, &want, hooks) };
     // The end: the rescue's state and totals into the run file, its last save.
@@ -2455,6 +2795,12 @@ pub(crate) struct Gathered {
     pub src_walked: Option<Vec<u16>>,
     /// The destination's path as walked and its identity, for the pre-flight.
     pub dest_walked: Option<(Vec<u16>, win::Ident)>,
+    /// The destination is on a drive letter mapped to a share.
+    pub dest_net: bool,
+    /// The share a network destination leads to, bound in the pre-flight.
+    pub dest_unc: Option<Vec<u16>>,
+    /// Windows could not tell the disks apart and `--disks-differ` said they differ.
+    pub unproven_stated: bool,
 }
 
 impl Gathered {
@@ -2470,9 +2816,21 @@ impl Gathered {
     }
 }
 
+/// What `check` is asked beside its two paths.
+#[derive(Clone, Copy, Debug)]
+pub struct CheckWant {
+    pub max: Duration,
+    pub private: bool,
+    /// `--disks-differ`: the caller states the disks differ where Windows cannot tell.
+    pub disks_differ: bool,
+    /// The elevated shell's backup privilege is on (`admin_reads`).
+    pub admin: bool,
+}
+
 /// `check <source> --to <dest>`: the texts judged first (the path rule, no share at all), then
 /// everything else on one thread under the deadline; the answer from what it found.
-fn check(source: &OsStr, to: &OsStr, max: Duration, private: bool, s: &Services, call: &Call) -> Outcome<J> {
+fn check(source: &OsStr, to: &OsStr, w: CheckWant, s: &Services, call: &Call) -> Outcome<J> {
+    let CheckWant { max, private, disks_differ, admin } = w;
     let started = Instant::now();
     let cwd = &call.world.cwd;
     let src = match guard::check_path(Path::new(source), cwd, &Strict) {
@@ -2489,7 +2847,7 @@ fn check(source: &OsStr, to: &OsStr, max: Duration, private: bool, s: &Services,
     let (src2, dst2, shared2) = (src.clone(), dst.clone(), shared.clone());
     let (tx, rx) = std::sync::mpsc::channel();
     let spawned = std::thread::Builder::new().name("check".into()).spawn(move || {
-        gather(&disk, &folders, &protected, &src2, &dst2, deadline, &shared2);
+        gather(&disk, &folders, &protected, &src2, &dst2, deadline, &shared2, disks_differ);
         let _ = tx.send(());
     });
     // Its thread comes back by itself soon after the deadline (each call to the disk is cancelled
@@ -2500,19 +2858,27 @@ fn check(source: &OsStr, to: &OsStr, max: Duration, private: bool, s: &Services,
     }
     let g = shared.lock().unwrap_or_else(|e| e.into_inner()).clone();
     let cut = g.stop.is_none() && (g.cut || !finished);
-    let mut out = answer(&g, &src, &dst, private, started.elapsed(), max, cut, (source, to));
+    let mut out = answer(&g, &src, &dst, private, started.elapsed(), max, cut, (source, to), admin);
     if let Some(J::Obj(fields)) = out.result.as_mut() {
         let ok = fields.iter().any(|(k, v)| k == "verdict" && v.as_str() == Some("ok"));
-        let (mut id, mut expires, mut not_saved) = (J::Null, J::Null, J::Null);
+        let (mut id, mut expires, mut not_saved, mut bound) = (J::Null, J::Null, J::Null, J::Null);
         if ok {
             match pre_flight(&g, &s.pc) {
                 Some(f) => {
                     let made = f.made_ms;
                     match crate::companion_run::save_check(&s.folders.state, f) {
-                        Ok(i) => {
+                        Ok((i, sha)) => {
+                            // The elevated-shell rule: a check made here is bound in the admin-only
+                            // store, or an unelevated program could rewrite which source an
+                            // elevated run reads and where it writes it.
+                            let tied = elevated_shell(s).then(|| s.store.put(&check_record(&i), &sha).is_ok());
                             if let Some((_, J::Str(sum))) = fields.iter_mut().find(|(k, _)| k == "summary") {
-                                sum.push_str(&format!(" Saved as check {i}: run {i} starts this rescue (for a day)."));
+                                match tied {
+                                    Some(false) => sum.push_str(&format!(" Saved as check {i}, but it could not be bound in VibeRescue's administrators' record, so this elevated shell cannot run it (check_unbound).")),
+                                    _ => sum.push_str(&format!(" Saved as check {i}: run {i} starts this rescue (for a day).")),
+                                }
                             }
+                            bound = tied.map_or(J::Null, J::Bool);
                             id = J::from(i);
                             expires = J::from(i64::try_from(made + crate::companion_run::CHECK_TTL_MS).ok().and_then(core::rfc3339_ms));
                         }
@@ -2523,6 +2889,7 @@ fn check(source: &OsStr, to: &OsStr, max: Duration, private: bool, s: &Services,
             }
         }
         let at = fields.len().min(1);
+        fields.insert(at, ("bound".to_string(), bound));
         fields.insert(at, ("not_saved".to_string(), not_saved));
         fields.insert(at, ("expires".to_string(), expires));
         fields.insert(at, ("check_id".to_string(), id));
@@ -2553,8 +2920,9 @@ fn pre_flight(g: &Gathered, pc: &str) -> Option<crate::companion_run::CheckFile>
         made_ms: win::now_ms(),
         pc: pc.to_string(),
         source: CheckSource { path: win::units_hex(src), kind: crate::companion_run::kind_word(g.kind?).to_string(), serial: f.local.ident.serial, root_id: win::hex(&f.local.ident.id) },
-        dest: CheckDest { path: win::units_hex(dst), serial: dst_id.serial, id: win::hex(&dst_id.id) },
+        dest: CheckDest { path: win::units_hex(dst), serial: dst_id.serial, id: win::hex(&dst_id.id), unc: g.dest_unc.as_deref().map(win::units_hex).unwrap_or_default() },
         size: CheckSize { complete, copy_bytes: total.copy_bytes, files: total.files, denied_folders: total.denied_folders },
+        disks_differ: g.unproven_stated,
     })
 }
 
@@ -2690,11 +3058,12 @@ pub(crate) fn source_step_failure(e: StepFail, shown: &Path) -> Failure {
 /// Everything of `check` that touches a disk, on its own thread: the volume list, the lock, the
 /// source's path walked, the window's source check, the destination judged, the walk counted.
 /// Each step's answer goes into `shared` as it comes; past the deadline it stops where it is.
-fn gather(disk: &Disk, folders: &Folders, protected: &Protected, src: &Checked, dst: &Checked, deadline: Instant, shared: &Mutex<Gathered>) {
+#[allow(clippy::too_many_arguments)]
+fn gather(disk: &Disk, folders: &Folders, protected: &Protected, src: &Checked, dst: &Checked, deadline: Instant, shared: &Mutex<Gathered>, disks_differ: bool) {
     let g = Guard::new();
     g.bind_reader();
     crate::source::watchdog(g.clone());
-    gather_on(disk, folders, protected, src, dst, deadline, shared, &g);
+    gather_on(disk, folders, protected, src, dst, deadline, shared, &g, disks_differ);
     g.done.store(true, Ordering::SeqCst);
 }
 
@@ -2718,23 +3087,30 @@ struct SourceSide {
 }
 
 #[allow(clippy::too_many_arguments)]
-fn gather_on(disk: &Disk, folders: &Folders, protected: &Protected, src: &Checked, dst: &Checked, deadline: Instant, shared: &Mutex<Gathered>, g: &Arc<Guard>) {
+fn gather_on(disk: &Disk, folders: &Folders, protected: &Protected, src: &Checked, dst: &Checked, deadline: Instant, shared: &Mutex<Gathered>, g: &Arc<Guard>, disks_differ: bool) {
     let late = || Instant::now() >= deadline;
     let stop = |f: Failure| put(shared, |x| x.stop = Some(f));
     let cut = || put(shared, |x| x.cut = true);
-    // 1. The window's fresh volume list: both drive letters must be in it (nothing else read yet).
+    // 1. The window's fresh volume list: the source's drive letter must be in it, and the
+    //    destination's too unless it is a drive letter mapped to a share (nothing else read yet).
     let vols = (disk.volumes)();
     let source_vol = match listed(&vols, letter_of(src), &*disk.drive_type, "source", &src.shown()) {
         Ok(v) => v,
         Err(f) => return stop(f),
     };
-    let dest_vol = match listed(&vols, letter_of(dst), &*disk.drive_type, "--to", &dst.shown()) {
-        Ok(v) => v,
-        Err(f) => return stop(f),
+    let dest_net = (disk.network)(&units(dst));
+    let dest_vol = if dest_net {
+        None
+    } else {
+        match listed(&vols, letter_of(dst), &*disk.drive_type, "--to", &dst.shown()) {
+            Ok(v) => Some(v),
+            Err(f) => return stop(f),
+        }
     };
     put(shared, |x| {
         x.source_vol = Some(source_vol.clone());
-        x.dest_vol = Some(dest_vol.clone());
+        x.dest_vol = dest_vol.clone();
+        x.dest_net = dest_net;
     });
     if late() {
         return cut();
@@ -2844,7 +3220,10 @@ fn gather_on(disk: &Disk, folders: &Folders, protected: &Protected, src: &Checke
         (Some(f), Some(w)) => SourceSide { local: f.local.clone(), path: w.path.clone(), read: true },
         _ => SourceSide { local: volume_side, path: src_units.clone(), read: false },
     };
-    judge_dest(disk, protected, dst, &dest_vol, &side, &world, deadline, shared, g);
+    match &dest_vol {
+        Some(v) => judge_dest(disk, protected, dst, v, &side, &world, deadline, shared, g, disks_differ),
+        None => judge_net_dest(disk, &folders.own, dst, &side, &world, deadline, shared, g, disks_differ),
+    }
     if late() {
         return cut();
     }
@@ -2866,7 +3245,7 @@ fn gather_on(disk: &Disk, folders: &Folders, protected: &Protected, src: &Checke
 /// on the path the walk found (its listed names); what it is, whose folder it is, which disk it is
 /// on and how much room it has. Each refusal a code.
 #[allow(clippy::too_many_arguments)]
-fn judge_dest(disk: &Disk, protected: &Protected, dst: &Checked, vol: &Vol, side: &SourceSide, world: &Arc<dyn World>, deadline: Instant, shared: &Mutex<Gathered>, g: &Arc<Guard>) {
+fn judge_dest(disk: &Disk, protected: &Protected, dst: &Checked, vol: &Vol, side: &SourceSide, world: &Arc<dyn World>, deadline: Instant, shared: &Mutex<Gathered>, g: &Arc<Guard>, disks_differ: bool) {
     use std::os::windows::ffi::OsStringExt;
     let list = |p: &[u16]| (disk.list)(p, capped(disk.list_limit, deadline), g);
     let refuse_done = |code: &'static str| {
@@ -2894,11 +3273,12 @@ fn judge_dest(disk: &Disk, protected: &Protected, dst: &Checked, vol: &Vol, side
     let as_path = PathBuf::from(OsString::from_wide(&path));
     let Ok(found) = guard::check_path(&as_path, Path::new(""), &Strict) else { return refuse_done("dest_unknown") };
     // Cloud-synced: a folder on the way says so, or the path is in a sync root this PC knows, or
-    // the volume is Google Drive's own.
+    // the volume is Google Drive's own. The window takes it; said as a warning (the sync client
+    // uploads the customer's files and sign-ins).
     let roots = (disk.cloud_roots)();
     let cloud = walked.entries.iter().any(cloud_entry) || inside_any(&found.shown(), &roots) || vol.label.trim().eq_ignore_ascii_case("Google Drive");
     if cloud {
-        put(shared, |x| x.refuse("cloud_folder"));
+        put(shared, |x| x.warn("cloud_synced"));
     }
     // VibeRescue's own folders (by identity), and Windows' when elevated: the family's rule for an
     // output folder.
@@ -2933,8 +3313,9 @@ fn judge_dest(disk: &Disk, protected: &Protected, dst: &Checked, vol: &Vol, side
     }
     // Live checks only: a scratch source and destination on the test PC's one disk.
     let lifted = dev_any_disk(&[&path, &side.path]);
-    if !lifted && (disk.windows_volume)().is_some_and(|w| same_guid(&w, &place.guid)) {
-        put(shared, |x| x.refuse("system_volume"));
+    // The Windows volume: the window takes it; said as a warning (a rescue can fill it).
+    if (disk.windows_volume)().is_some_and(|w| same_guid(&w, &place.guid)) {
+        put(shared, |x| x.warn("system_volume"));
     }
     // Inside the source or holding it: by the walked paths, and by the final paths where the
     // window's facts give the source's own.
@@ -2949,6 +3330,21 @@ fn judge_dest(disk: &Disk, protected: &Protected, dst: &Checked, vol: &Vol, side
     // The disks: the window's pair check, on the source's own place or, past a folder that could
     // not be listed, on its volume and disks (RESCUE-N-2).
     let pair = if lifted { Verdict::Ok { warnings: Vec::new() } } else { (disk.pair)(&side.local, &Place::Local(place.clone())) };
+    put_pair(shared, pair, disks_differ);
+    let disk_id = world.disk_info(&place.guid);
+    let free = world.free(&path);
+    put(shared, |x| {
+        x.dest = DestFacts { file_system: (!place.fs.is_empty()).then(|| place.fs.clone()), free, disk: Some(disk_id), judged: true };
+        if free.is_none() {
+            x.warn("free_unknown");
+        }
+    });
+}
+
+/// The window's pair verdict into the answer: a proven same disk refused, disks Windows cannot
+/// tell apart refused unless the caller stated they differ (`--disks-differ`: then a warning, and
+/// the statement kept with the pre-flight), a FAT32 destination a warning.
+fn put_pair(shared: &Mutex<Gathered>, pair: Verdict, disks_differ: bool) {
     match pair {
         Verdict::Refused(_) => put(shared, |x| {
             if !x.why_not.contains(&"inside_source") && !x.why_not.contains(&"holds_source") {
@@ -2956,7 +3352,12 @@ fn judge_dest(disk: &Disk, protected: &Protected, dst: &Checked, vol: &Vol, side
             }
         }),
         Verdict::Unproven { warnings } => put(shared, |x| {
-            x.refuse("unproven");
+            if disks_differ {
+                x.warn("disks_unproven");
+                x.unproven_stated = true;
+            } else {
+                x.refuse("unproven");
+            }
             if !warnings.is_empty() {
                 x.warn("fat32");
             }
@@ -2967,10 +3368,87 @@ fn judge_dest(disk: &Disk, protected: &Protected, dst: &Checked, vol: &Vol, side
             }
         }),
     }
-    let disk_id = world.disk_info(&place.guid);
+}
+
+/// A destination on a drive letter mapped to a share, judged as far as a share lets it be: its
+/// path walked by the names its server lists (never followed, never created); VibeRescue's own
+/// folders by their share's text (`inside_by_share`); the folder looked at as itself (a link is
+/// refused) and proved to be the one the walk listed; the share it leads to bound for the
+/// pre-flight; a share this PC serves judged as the local volume it serves (`net_place`), so the
+/// source's own disk through a share is the same disk. Nothing on the share is written.
+#[allow(clippy::too_many_arguments)]
+fn judge_net_dest(disk: &Disk, own: &[PathBuf], dst: &Checked, side: &SourceSide, world: &Arc<dyn World>, deadline: Instant, shared: &Mutex<Gathered>, g: &Arc<Guard>, disks_differ: bool) {
+    use std::os::windows::ffi::OsStringExt;
+    use windows_sys::Win32::Foundation::{ERROR_ACCESS_DENIED, ERROR_STOPPED_ON_SYMLINK};
+    let list = |p: &[u16]| (disk.list)(p, capped(disk.list_limit, deadline), g);
+    let refuse_done = |code: &'static str| {
+        put(shared, |x| {
+            x.refuse(code);
+            x.dest.judged = true;
+        })
+    };
+    let walked = match steps(&units(dst), &list) {
+        Ok(w) => w,
+        Err(e) => {
+            return refuse_done(match e {
+                StepFail::Missing => "dest_missing",
+                StepFail::Link => "dest_link",
+                StepFail::Placeholder => "cloud_folder",
+                StepFail::NotFolder => "dest_not_folder",
+                StepFail::Denied => "dest_denied",
+                StepFail::Timeout => "dest_not_answering",
+                StepFail::Ambiguous => "ambiguous_name",
+                StepFail::Other(_) => "dest_unknown",
+            });
+        }
+    };
+    let path = walked.path.clone();
+    if inside_by_share(&PathBuf::from(OsString::from_wide(&path)), own, &dos_target) {
+        put(shared, |x| x.refuse("own_folder"));
+    }
+    let looked = {
+        g.begin(capped(disk.list_limit, deadline), true);
+        let r = (disk.net_folder)(&path);
+        g.end();
+        r
+    };
+    let (ident, fs) = match looked {
+        Ok(x) => x,
+        Err(ERROR_STOPPED_ON_SYMLINK) => return refuse_done("dest_link"),
+        Err(ERROR_ACCESS_DENIED) => return refuse_done("dest_denied"),
+        Err(_) => return refuse_done("dest_not_answering"),
+    };
+    // The folder looked at is the one the walk listed (by its file id, where the server gives one).
+    let listed_id = walked.entries.last().map_or(0, |e| e.file_id);
+    if listed_id != 0 && ident.id64() != 0 && listed_id != ident.id64() {
+        return refuse_done("dest_link");
+    }
+    let unc = (disk.unc_of)(&path);
+    let place = match net_place(disk, ident, fs.clone(), unc.clone()) {
+        Ok(p) => p,
+        Err(code) => return refuse_done(code),
+    };
+    // A share this PC serves from the volume Windows runs from: as a local one there.
+    if let Place::Local(l) = &place
+        && (disk.windows_volume)().is_some_and(|w| same_guid(&w, &l.guid))
+    {
+        put(shared, |x| x.warn("system_volume"));
+    }
+    put(shared, |x| {
+        x.dest_walked = Some((path.clone(), ident));
+        x.dest_unc = Some(unc.clone().unwrap_or_default());
+        x.warn("network_share");
+    });
+    let lifted = dev_any_disk(&[&path, &side.path]);
+    let pair = if lifted { Verdict::Ok { warnings: Vec::new() } } else { (disk.pair)(&side.local, &place) };
+    put_pair(shared, pair, disks_differ);
+    let disk_id = match &place {
+        Place::Local(l) => Some(world.disk_info(&l.guid)),
+        Place::Remote { .. } => None,
+    };
     let free = world.free(&path);
     put(shared, |x| {
-        x.dest = DestFacts { file_system: (!place.fs.is_empty()).then(|| place.fs.clone()), free, disk: Some(disk_id), judged: true };
+        x.dest = DestFacts { file_system: (!fs.is_empty()).then(|| fs.clone()), free, disk: disk_id, judged: true };
         if free.is_none() {
             x.warn("free_unknown");
         }
@@ -3197,7 +3675,7 @@ pub fn verdict(why_not: &[&str]) -> &'static str {
 
 /// The document of a check from what it found. `cut`: the time limit came first (`partial`).
 #[allow(clippy::too_many_arguments)]
-fn answer(g: &Gathered, src: &Checked, dst: &Checked, private: bool, elapsed: Duration, max: Duration, cut: bool, (source, to): (&OsStr, &OsStr)) -> Outcome<J> {
+fn answer(g: &Gathered, src: &Checked, dst: &Checked, private: bool, elapsed: Duration, max: Duration, cut: bool, (source, to): (&OsStr, &OsStr), admin: bool) -> Outcome<J> {
     if let Some(f) = &g.stop {
         return Outcome::fail(f.clone());
     }
@@ -3267,7 +3745,8 @@ fn answer(g: &Gathered, src: &Checked, dst: &Checked, private: bool, elapsed: Du
     };
     let mut dest_o = obj! {
         "path" => dst_path,
-        "letter" => g.dest_vol.as_ref().map(|v| format!("{}:", v.letter)),
+        "letter" => g.dest_vol.as_ref().map(|v| v.letter).or_else(|| g.dest_net.then(|| letter_of(dst)).flatten()).map(|l| format!("{l}:")),
+        "network" => g.dest_net,
         "file_system" => g.dest.file_system.as_deref().map_or(J::Null, name),
         "free_bytes" => g.dest.free,
         "fits" => fits,
@@ -3282,11 +3761,17 @@ fn answer(g: &Gathered, src: &Checked, dst: &Checked, private: bool, elapsed: Du
     why_not.dedup();
     warnings.dedup();
     let v = if cut && !g.dest.judged { J::Null } else { J::from(verdict(&why_not)) };
-    let summary = check_summary(g, source, to, total.as_ref(), complete, fits, v.as_str(), cut);
+    let mut summary = check_summary(g, source, to, total.as_ref(), complete, fits, v.as_str(), cut);
+    if admin {
+        summary.push_str(" Read with this elevated shell's backup privilege.");
+    }
+    // The window asks before a Start on disks it cannot tell apart; `--disks-differ` answered it.
+    let by = if v.as_str() == Some("ok") && g.unproven_stated { Some("window_asks") } else { start_by(v.as_str()) };
     let result = J::result(
         summary,
         vec![
-            ("start_by", J::from(start_by(v.as_str()))),
+            ("backup_privilege", J::Bool(admin)),
+            ("start_by", J::from(by)),
             ("verdict", v),
             ("why_not", J::Arr(why_not.iter().map(|w| J::from(*w)).collect())),
             ("warnings", J::Arr(warnings.iter().map(|w| J::from(*w)).collect())),
@@ -3366,7 +3851,7 @@ struct JobRow {
 }
 
 /// `jobs`: the window's state folder, read read-only.
-fn jobs(private: bool, s: &Services, call: &Call) -> Outcome<J> {
+fn jobs(private: bool, s: &Services, call: &Call, admin: bool) -> Outcome<J> {
     let dir = &s.folders.state;
     let failed = |detail: String| Failure::new("io", "VibeRescue's data folder could not be read.").with_detail(detail);
     let folder = match guard::check_path(dir, Path::new(""), &Strict) {
@@ -3378,7 +3863,7 @@ fn jobs(private: bool, s: &Services, call: &Call) -> Outcome<J> {
         Probe::Folder => match std::fs::read_dir(folder.as_path()) {
             Ok(rd) => {
                 let names: Vec<String> = rd.flatten().take(JOB_SCAN_CAP).filter_map(|e| e.file_name().to_str().map(str::to_string)).collect();
-                job_rows(&folder, &names, &s.pc, private)
+                job_rows(&folder, &names, &s.pc, private, admin, &|id: &str| !elevated_shell(s) || s.store.get(&job_record(id)).is_some())
             }
             Err(e) => return Outcome::fail(failed(core::os_words(&e))),
         },
@@ -3454,7 +3939,7 @@ fn job_id(name: &str, ext: &str) -> Option<String> {
 
 /// Each job file in the state folder, read through the guard (a regular file only, capped), parsed
 /// read-only; what else is beside it told by the folder's own listing (`names`), nothing opened.
-fn job_rows(folder: &Checked, names: &[String], pc: &str, private: bool) -> Vec<JobRow> {
+fn job_rows(folder: &Checked, names: &[String], pc: &str, private: bool, elevated: bool, recorded: &dyn Fn(&str) -> bool) -> Vec<JobRow> {
     let lower: Vec<String> = names.iter().map(|n| n.to_ascii_lowercase()).collect();
     let has = |n: &str| lower.iter().any(|x| x == &n.to_ascii_lowercase());
     let mut out = Vec::new();
@@ -3564,7 +4049,7 @@ fn job_rows(folder: &Checked, names: &[String], pc: &str, private: bool) -> Vec<
             "resumable" => resumable,
             "not_resumable" => not_resumable,
             "resume_by" => resumable.then_some(if m.helper { "window_admin" } else { "window" }),
-            "command_line" => matches!(not_resumable, None | Some("may_be_open")) && !m.helper && m.dest.unc.is_empty() && !m.dest.unproven,
+            "command_line" => matches!(not_resumable, None | Some("may_be_open")) && (!m.helper || elevated) && recorded(&m.id),
         };
         out.push(JobRow { created: m.created_ms, value: v, unfinished, resumable, usable: true });
     }
