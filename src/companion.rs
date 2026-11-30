@@ -68,7 +68,7 @@
 //! dev home's own parent folder; VIBERESCUE_DEV_PAUSE=<point> stops a run at that point for a
 //! kill test (`companion_run::pause_point`).
 
-use crate::cli_core::{self as core, Arg, Call, Cmd, Def, Failure, J, Opt, Outcome, Type, Usage};
+use crate::cli_core::{self as core, Arg, Call, Cmd, Def, Failure, J, Opt, Outcome, PROFILE_OFF_PC, Type, Usage};
 use crate::cli_guard::{self as guard, Checked, Places, Probe, Protected};
 use crate::controller::SrcFacts;
 use crate::identity::{self, Place, Verdict};
@@ -232,7 +232,7 @@ const RUN: Cmd = Cmd {
     examples: &["run 3f2a91c04b7e5d18", "run 3f2a91c04b7e5d18 --report F:\\Rescue\\ola.html --customer \"Ola Nordmann\""],
     result: RUN_RESULT,
     notes: &[
-        "Everything check refuses is refused again here (state words): the same disk (same_disk), a cloud folder whose contents are not on this disk (cloud_folder), inside the source (inside_source) or holding it (holds_source), VibeRescue's own folders (own_folder), a source on a network drive (network_drive), the disk VibeRescue runs from (exe_disk), disks Windows cannot tell apart when the check was not given --disks-differ (unproven), less free space than the check counted (not_enough_space), another user's source in a shell that is not elevated (needs_admin); a source or destination that is not the one the check judged (another folder, or a drive letter that now leads to another share) is changed; a check older than a day is expired, made on another PC other_pc, used already used. In an elevated shell a check must be one an elevated shell made and bound (bound true): any other, or one whose file changed since, is check_unbound (any program of this account can write VibeRescue's data folder, so a check there alone never decides what an elevated run reads or where it writes); the binding is used up by the run; a record key that is not admin-only (its owner Administrators or SYSTEM, write rights for them and TrustedInstaller only) is store_untrusted. Every elevated command prunes that record: bindings of checks that are gone or expired, and the oldest past 500 records; a job's record goes when an elevated command finishes, ends, forgets or deletes the job.",
+        "Everything check refuses is refused again here (state words): the same disk (same_disk), a cloud folder whose contents are not on this disk (cloud_folder), inside the source (inside_source) or holding it (holds_source), VibeRescue's own folders (own_folder), a destination path through a folder this account may not open (dest_denied), a source on a network drive (network_drive), the disk VibeRescue runs from (exe_disk), disks Windows cannot tell apart when the check was not given --disks-differ (unproven), less free space than the check counted (not_enough_space), another user's source in a shell that is not elevated (needs_admin); a source or destination that is not the one the check judged (another folder, or a drive letter that now leads to another share) is changed; a check older than a day is expired, made on another PC other_pc, used already used. In an elevated shell a check must be one an elevated shell made and bound (bound true): any other, or one whose file changed since, is check_unbound (any program of this account can write VibeRescue's data folder, so a check there alone never decides what an elevated run reads or where it writes); the binding is used up by the run; a record key that is not admin-only (its owner Administrators or SYSTEM, write rights for them and TrustedInstaller only) is store_untrusted. Every elevated command prunes that record: bindings of checks that are gone or expired, and the oldest past 500 records; a job's record goes when an elevated command finishes, ends, forgets or deletes the job.",
         "The job folder (VibeRescue <date> <label>, or with (2) when one is there) is made inside the destination by its handle and held for the whole run, so neither it nor any folder above it can be renamed or swapped meanwhile; every folder and file of the copy is made inside it by handle, never through a link, each file under its part name and renamed into place, never over another file. On a share the same calls go to the share's server, which keeps the hold and the names as Windows' own file server does. One rescue runs at a time (busy, state cap), and one per source disk (busy, checking).",
         "The job's record (rescue-<id>.json, .files and .log in VibeRescue's data folder) is the window's: VibeRescue's window shows and resumes the job, and its file list and log go when the job ends, as in the window. Started from an elevated shell, the job is saved as needing administrator rights (the window asks for them at a resume; this command line resumes it from an elevated shell).",
     ],
@@ -371,6 +371,7 @@ const STATES: &[&str] = &[
     "changed",
     "needs_skip_denied",
     "dest_link",
+    "dest_denied",
     "dest_not_folder",
     "dest_not_answering",
     "dest_unknown",
@@ -440,7 +441,10 @@ pub static APP: core::App = core::App {
     version: crate::VERSION,
     purpose: "Gets a person's files off a failing or foreign disk: finds the disks and user profiles, judges a planned rescue (whether the source can be read, how much is there, whether it fits and whether the destination may take it) and runs it with VibeRescue's own patient copy into a new folder on another disk or a share, resumable, with a report of what could not be saved; ends, forgets and deletes jobs as the window does. It only ever reads the source.",
     internal: INTERNAL,
-    servers: "(VibeRescue's command line takes no share path, only drive letters: a destination on a share through the drive letter mapped to it)",
+    // No `\\server\share` path is taken on the command line (a destination on a share goes through
+    // the drive letter mapped to it): help says so plainly, and `Strict` knows no server
+    // (`core::check_no_shares` in the tests).
+    servers: "",
     commands: &[core::HELP, core::VERSION, SOURCES, CHECK, RUN, RESUME, END, FORGET, DELETE_JOB, JOBS, HISTORY, START, STATUS, STOP, RUNS, DETACHED],
     states: STATES,
     // A run file named by its path is read as an input file.
@@ -677,7 +681,8 @@ impl Places for Strict {
 
 /// VibeRescue's folders as the window's `main` takes them: the profile's (`host::paths_unverified`:
 /// named without Windows checking them, so a profile redirected to a share is never contacted to
-/// find them; their text is judged where they are used, `protected_with`, `on_this_pc`), or a
+/// find them; their text is judged where they are used: the guard's `protected_on_pc` and
+/// `on_this_pc`), or a
 /// dev home's in a dev-hooks build with VIBERESCUE_DEV_HOME set; a portable copy's beside the exe
 /// (`portable::paths`) is VibeRescue's own too, and holds the jobs when the exe is portable (a
 /// `portable` file beside it, or a removable disk), decided without `portable::detect`, which
@@ -827,133 +832,6 @@ fn windows_volume() -> Option<Vec<u16>> {
     Some(g[..g.iter().position(|&c| c == 0).unwrap_or(0)].to_vec())
 }
 
-// ---------- the app's own folders, judged by their text ----------
-
-/// Why a command that needs VibeRescue's own folders did nothing: one of them is not on this PC
-/// (this user's profile is kept on a server, also through a drive letter mapped to it), and
-/// nothing there is opened.
-pub const PROFILE_OFF_PC: &str = "profile_off_pc";
-
-/// Whether one of the app's own folders is on this PC, nothing contacted: its text by the path
-/// rule with no server known, then the guard's walk from the drive down (a junction onto a folder
-/// of a local drive is judged and passed, nothing followed). Not there at all is on this PC (the
-/// window makes it there); every other answer of the walk (a share, a mapped drive, a symbolic
-/// link, a junction onto anything else, Windows' own error) is not.
-pub fn on_this_pc(p: &Path) -> bool {
-    // No server known (`Strict`): one on a share is refused by its text, never contacted; a drive
-    // letter mapped to a share passes the text and is refused by the walk (Windows' drive table).
-    let Ok(c) = guard::check_path(p, Path::new(""), &Strict) else { return false };
-    matches!(guard::walk(&c, guard::WalkRules { junctions: true, ..guard::WalkRules::default() }), Ok(_) | Err(guard::WalkRefusal::Missing { .. }))
-}
-
-/// The folders no output may go into (`Protected`), and the app's own folders that are NOT on
-/// this PC (`on_this_pc`). `Protected::new` opens the own folders as given when an output is
-/// checked, so one not on this PC is left out of it and never contacted; an output inside it is
-/// refused by its text alone instead (`off_pc_refusal`), so a session connected to that server
-/// cannot replace the window's files through a share spelling. The system folders are the
-/// guard's (fetched unverified, one off this PC kept as text).
-fn protected_with(own: Vec<PathBuf>, protect_system: bool) -> (Protected, Vec<PathBuf>) {
-    let (here, off): (Vec<PathBuf>, Vec<PathBuf>) = own.into_iter().partition(|p| on_this_pc(p));
-    (Protected::new(here, protect_system), off)
-}
-
-/// What Windows' drive table says a drive letter is (`QueryDosDeviceW` on `X:`: the table of this
-/// logon session, read locally; nothing is opened or contacted): its first target, as units.
-pub(crate) fn dos_target(letter: u16) -> Option<Vec<u16>> {
-    use windows_sys::Win32::Storage::FileSystem::QueryDosDeviceW;
-    let name = [letter, u16::from(b':'), 0];
-    let mut buf = vec![0u16; 1024];
-    // SAFETY: a NUL-ended device name and a buffer of the length given.
-    let n = unsafe { QueryDosDeviceW(name.as_ptr(), buf.as_mut_ptr(), buf.len() as u32) } as usize;
-    if n == 0 {
-        return None;
-    }
-    let end = buf.iter().position(|&c| c == 0).unwrap_or(n);
-    buf.truncate(end);
-    Some(buf)
-}
-
-/// A path's text for comparing with a folder off this PC, nothing opened: absolute and verbatim
-/// (`cli_guard::verbatim`, text), the verbatim prefix taken off (`\\?\UNC\srv` is `\\srv`), a drive
-/// letter that `table` maps to a share written as that share (`\Device\LanmanRedirector\;Z:…\srv\
-/// share`, the newer `\Device\Mup\;LanmanRedirector\;Z:…\srv\share`, `\??\UNC\srv\share` for a
-/// `subst` onto one) and a `subst` onto a local path followed (at most four times), then lower
-/// case with no trailing separator.
-fn share_key(p: &Path, table: &dyn Fn(u16) -> Option<Vec<u16>>) -> String {
-    use std::os::windows::ffi::OsStrExt;
-    let w = |s: &str| s.encode_utf16().collect::<Vec<u16>>();
-    let starts = |v: &[u16], pre: &str| v.len() >= pre.len() && String::from_utf16_lossy(&v[..pre.encode_utf16().count()]).eq_ignore_ascii_case(pre);
-    let mut v: Vec<u16> = guard::verbatim(p, Path::new("")).as_os_str().encode_wide().collect();
-    for _ in 0..4 {
-        if starts(&v, r"\\?\UNC\") {
-            v = [w(r"\\"), v[8..].to_vec()].concat();
-        } else if starts(&v, r"\\?\") {
-            v = v[4..].to_vec();
-        }
-        let letter = v.len() >= 2 && v[1] == u16::from(b':') && v[0] < 128 && (v[0] as u8).is_ascii_alphabetic();
-        let Some(target) = letter.then(|| table(v[0])).flatten() else { break };
-        let rest = v[2..].to_vec();
-        if starts(&target, r"\??\UNC\") {
-            v = [w(r"\\"), target[8..].to_vec(), rest].concat();
-            break;
-        }
-        if starts(&target, r"\??\") {
-            v = [target[4..].to_vec(), rest].concat();
-            continue;
-        }
-        // A redirector's name for the drive: the share follows its `\;X:<id>` part.
-        let t = String::from_utf16_lossy(&target);
-        if let Some(at) = t.rfind(r"\;").and_then(|i| t[i + 2..].find('\\').map(|j| i + 2 + j + 1)) {
-            v = [w(r"\\"), w(&t[at..]), rest].concat();
-        }
-        break;
-    }
-    String::from_utf16_lossy(&v).to_lowercase().trim_end_matches('\\').to_string()
-}
-
-/// `path` is one of `folders` or inside one, by text only (`share_key`, whole parts).
-pub(crate) fn inside_by_share(path: &Path, folders: &[PathBuf], table: &dyn Fn(u16) -> Option<Vec<u16>>) -> bool {
-    let k = share_key(path, table);
-    folders.iter().map(|f| share_key(f, table)).any(|f| !f.is_empty() && (k == f || k.strip_prefix(&f).is_some_and(|r| r.starts_with('\\'))))
-}
-
-/// The refusal of an output file inside an own folder that is not on this PC (`protected_with`'s
-/// second value), by its text alone, in core's shape (`own_folder`), before core runs the command
-/// and before anything is opened: `--out` first, then the command's other output files (options,
-/// then positionals), as core judges them. A refused `--out` is not written; another refused
-/// file's document goes to `--out` when core would write `--out` (its own checks pass), as core
-/// does. None: core judges the line as always (a wrong line, a refused text and every other
-/// refusal stay core's).
-fn off_pc_refusal(args: &[OsString], s: &Services, protected: &Protected, off_pc: &[PathBuf], table: &dyn Fn(u16) -> Option<Vec<u16>>) -> Option<(String, i32)> {
-    let p = core::parse(&APP, args).ok()?;
-    let cwd = std::env::current_dir().unwrap_or_default();
-    let inside = |v: &std::ffi::OsStr| guard::check_path(Path::new(v), &cwd, &Strict).is_ok_and(|c| inside_by_share(c.as_path(), off_pc, table));
-    // Core names a started command by what started it.
-    let shown = p.via.map_or(p.name(), |w| w.name);
-    let refusal = |option: &str, allowed: &[&str], v: &std::ffi::OsStr| core::render::<()>(&APP, s.elevated, Some(shown), None, Some(&core::file_refusal(&APP, option, allowed, Path::new(v), guard::Refusal::OwnFolder)));
-    let opts: Vec<&Opt> = p.command.options.iter().chain(p.via.map_or(&[][..], |w| w.options)).collect();
-    let has_out = opts.iter().any(|o| o.name == "--out") || (p.via.is_none() && !p.command.hidden);
-    let out = if has_out { p.text("--out") } else { None };
-    if let Some(v) = out
-        && inside(v)
-    {
-        return Some((refusal("--out", &[".json"], v), 1));
-    }
-    let mut files: Vec<(&str, &[&str], &std::ffi::OsStr)> = opts.iter().filter_map(|o| if let (Type::File(a), false) = (o.ty, o.name == "--out") { p.text(o.name).map(|v| (o.name, a, v)) } else { None }).collect();
-    files.extend(p.command.args.iter().zip(&p.args).filter_map(|(a, v)| if let Type::File(al) = a.ty { Some((a.name, al, v.as_os_str())) } else { None }));
-    let (option, allowed, v) = files.into_iter().find(|f| inside(f.2))?;
-    let doc = refusal(option, allowed, v);
-    // A started command's `--out` is its run file's place, not this document's: nothing written.
-    if let (Some(o), None) = (out, p.via) {
-        // As core: `--out` is judged first; a refused `--out` is core's to answer.
-        let overwrite = p.given("--overwrite");
-        let c = guard::check_path(Path::new(o), &cwd, &Strict).ok()?;
-        guard::check_output(&c, &[".json"], overwrite, protected, &*s.disk.probe).ok()?;
-        let _ = (s.write)(&c, doc.as_bytes(), overwrite, protected);
-    }
-    Some((doc, 1))
-}
-
 // ---------- the cloud-synced folders ----------
 
 /// The folders a sync client uploads, read from this PC's own records (nothing is opened in
@@ -991,7 +869,7 @@ pub fn cloud_roots() -> Vec<PathBuf> {
     // Named without Windows checking them (`host::known_folder_unverified`), and Dropbox's file
     // read only from one on this PC: a profile kept on a server is never contacted for it.
     for id in [&windows_sys::Win32::UI::Shell::FOLDERID_LocalAppData, &windows_sys::Win32::UI::Shell::FOLDERID_RoamingAppData] {
-        if let Some(dir) = crate::host::known_folder_unverified(id).filter(|d| on_this_pc(d)) {
+        if let Some(dir) = crate::host::known_folder_unverified(id).filter(|d| guard::on_this_pc(d)) {
             out.extend(dropbox_folders(&dir.join("Dropbox").join("info.json")));
         }
     }
@@ -1894,15 +1772,15 @@ pub fn panic_doc(command: Option<&str>, at: Option<String>) -> String {
 pub fn execute(args: &[OsString], s: &Services) -> (String, i32) {
     let write: &core::Writer = &*s.write;
     let probe = |c: &Checked| (s.disk.probe)(c);
-    // The own folders not on this PC are never opened; an output into one is refused by its text.
-    let (protected, off_pc) = protected_with(s.folders.own.clone(), s.protect_system);
-    if !off_pc.is_empty()
-        && let Some(refused) = off_pc_refusal(args, s, &protected, &off_pc, &dos_target)
-    {
+    // The own folders not on this PC are never opened; an output into one is refused by its text
+    // (the guard's `protected_on_pc` and core's `off_pc_refusal`).
+    let (protected, off_pc) = guard::protected_on_pc(&s.folders.own, s.protect_system);
+    let world = core::World { places: &Strict, probe: &probe, write, protected, elevated: s.elevated, cwd: std::env::current_dir().unwrap_or_default() };
+    if let Some(refused) = core::off_pc_refusal(&APP, args, &world, &off_pc) {
         return refused;
     }
     // check keeps its locks and jobs reads the window's jobs, both in the jobs folder.
-    let state_off_pc = !on_this_pc(&s.folders.state);
+    let state_off_pc = !guard::on_this_pc(&s.folders.state);
     // No output ever lands on the source's disk (RESCUEW-N-3): judged before anything is written.
     if !s.dev_home_required
         && !state_off_pc
@@ -1910,7 +1788,6 @@ pub fn execute(args: &[OsString], s: &Services) -> (String, i32) {
     {
         return refused;
     }
-    let world = core::World { places: &Strict, probe: &probe, write, protected, elevated: s.elevated, cwd: std::env::current_dir().unwrap_or_default() };
     let prepare = |p: &core::Parsed| {
         // Live checks only: a panic on purpose, to see the hook answer. Never in a shipped build.
         #[cfg(feature = "dev-hooks")]
@@ -3593,7 +3470,7 @@ fn judge_net_dest(disk: &Disk, own: &[PathBuf], dst: &Checked, side: &SourceSide
         }
     };
     let path = walked.path.clone();
-    if inside_by_share(&PathBuf::from(OsString::from_wide(&path)), own, &dos_target) {
+    if guard::inside_by_share(&PathBuf::from(OsString::from_wide(&path)), own) {
         put(shared, |x| x.refuse("own_folder"));
     }
     let looked = {

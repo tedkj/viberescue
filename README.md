@@ -99,7 +99,9 @@ to it): each is said as a warning. A share's folder is walked by its names and n
 link, and the pre-flight binds the share the letter led to (`changed` when it leads elsewhere at
 the run); a share this PC serves itself (its volume serial is one of this PC's, or Windows names
 its server as this PC) is judged as the local volume it serves, so the source's own disk through a
-share is still the same disk, and a share whose place cannot be told is refused (`dest_unknown`). Disks Windows cannot tell apart (USB bridges,
+share is still the same disk, and a share whose place cannot be told is refused (`dest_unknown`).
+A destination on a mapped share is refused when it is one of VibeRescue's own folders reached
+through the share, also by its short name or another spelling (`own_folder`). Disks Windows cannot tell apart (USB bridges,
 virtual disks, Storage Spaces) take `check --disks-differ`, your statement that they differ, kept
 with that check and its job as the window keeps a Start anyway; a resume asks again only where the
 window asks (`unproven`, `other_serial`), answered by `resume --disks-differ`. A disk Windows proves

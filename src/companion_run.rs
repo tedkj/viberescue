@@ -1618,13 +1618,7 @@ fn judge_dest(s: &Services, call_protected: &Protected, dst: &Checked, src: &Sou
     // A local destination is on a drive of the window's fresh list (one that did not answer, or
     // is no fixed or removable disk, is refused).
     comp::listed(&vols, comp::letter_of(dst), &*disk.drive_type, "--to", &dst.shown())?;
-    let walked = guard::walk(dst, guard::WalkRules { junctions: true, ..guard::WalkRules::default() }).map_err(|r| match r {
-        guard::WalkRefusal::Missing { .. } => Failure::new("not_found", "There is no folder at the destination path.").with_path(&dst.shown()),
-        guard::WalkRefusal::Link => refused("The destination path goes through a link that is not a junction onto this PC's own disk, which is never followed, so nothing was copied.", "dest_link").with_path(&dst.shown()),
-        guard::WalkRefusal::Placeholder => refused("The destination goes through a cloud folder whose contents are not on this disk (a placeholder, never opened), so nothing was copied.", "cloud_folder").with_path(&dst.shown()),
-        guard::WalkRefusal::NotAFolder => refused("The destination is a file, not a folder, so nothing was copied.", "dest_not_folder").with_path(&dst.shown()),
-        w => Failure::refused("The destination could not be walked to tell what is there, so nothing was copied.", w.word()).with_path(&dst.shown()),
-    })?;
+    let walked = guard::walk(dst, guard::WalkRules { junctions: true, ..guard::WalkRules::default() }).map_err(|r| dest_walk_refused(r, &dst.shown()))?;
     if !walked.is_folder() {
         return Err(refused("The destination is a file, not a folder, so nothing was copied.", "dest_not_folder").with_path(&dst.shown()));
     }
@@ -1663,6 +1657,29 @@ fn judge_dest(s: &Services, call_protected: &Protected, dst: &Checked, src: &Sou
     let free = world.free(&path);
     let disk_id = world.disk_info(&place.guid);
     Ok(DestNow { held: DestHeld::Walk(walked), path, place: Place::Local(place), free, disk: disk_id, unc: None, unproven })
+}
+
+/// A job folder's name as a job file gives it: one plain name, no device name. A name the guard
+/// refuses only as a shell file is taken (`VibeRescue 2026-11-30 E Old.pif`: the window and a run
+/// name the folder after the source's label, and the guard counts `.website` and `.pif` as shell
+/// files since 2026-11-30): the job folder is a FOLDER, opened as itself and never made again on a
+/// resume, so a name the shell would act on as a file means nothing for it; such a job resumes as
+/// any other.
+fn job_folder_name_ok(name: &[u16]) -> bool {
+    one_name(name) && matches!(guard::check_new_name(&std::ffi::OsString::from(win::lossy(name))), Ok(()) | Err(guard::Refusal::ShellFile))
+}
+
+/// The guard's walk refusal for the destination, in `check`'s words: a step this account may not
+/// open is `dest_denied` (`WalkRefusal::denied`), as `check`'s own walk says it.
+fn dest_walk_refused(r: guard::WalkRefusal, shown: &Path) -> Failure {
+    match r {
+        guard::WalkRefusal::Missing { .. } => Failure::new("not_found", "There is no folder at the destination path.").with_path(shown),
+        guard::WalkRefusal::Link => refused("The destination path goes through a link that is not a junction onto this PC's own disk, which is never followed, so nothing was copied.", "dest_link").with_path(shown),
+        guard::WalkRefusal::Placeholder => refused("The destination goes through a cloud folder whose contents are not on this disk (a placeholder, never opened), so nothing was copied.", "cloud_folder").with_path(shown),
+        guard::WalkRefusal::NotAFolder => refused("The destination is a file, not a folder, so nothing was copied.", "dest_not_folder").with_path(shown),
+        w if w.denied() => refused("The destination path goes through a folder this account may not open, so nothing was copied.", "dest_denied").with_path(shown),
+        w => Failure::refused("The destination could not be walked to tell what is there, so nothing was copied.", w.word()).with_path(shown),
+    }
 }
 
 /// The window's pair verdict at a run: a proven same disk refused; disks Windows cannot tell apart
@@ -1723,14 +1740,14 @@ fn net_walk(s: &Services, path: &[u16]) -> Result<win::Handle, u32> {
 
 /// A destination on a share's drive letter, or on a share a window job saved, walked by handle
 /// (`net_walk`) and judged as far as a share can be: not inside VibeRescue's own folders (by the
-/// share's text, `companion::inside_by_share`); a share this PC serves judged as the local volume
+/// share's text, `cli_guard::inside_by_share`); a share this PC serves judged as the local volume
 /// it serves, so the source's own disk through a share is the same disk (`companion::net_place`);
 /// the share it leads to kept for the binding. Nothing on the share is written here.
 fn judge_net_dest(s: &Services, dst: &Checked, src: &SourceNow, g: &Arc<Guard>, unproven_ok: bool) -> Result<DestNow, Failure> {
     let disk = &*s.disk;
     let path = comp::units(dst);
     let shown = dst.shown();
-    if comp::inside_by_share(dst.as_path(), &s.folders.own, &comp::dos_target) {
+    if guard::inside_by_share(dst.as_path(), &s.folders.own) {
         return Err(refused("The destination is a folder VibeRescue may not write a rescue into, so nothing was copied.", "own_folder").with_path(&shown));
     }
     let held = net_walk(s, &path).map_err(|e| match e {
@@ -2626,7 +2643,7 @@ fn ready_resume(s: &Services, protected: &Protected, job_id: &str, skip_denied: 
     let dst = dest_root(&dst_units).ok_or_else(|| refused("The job's file names a destination the path rule refuses (a device or a server form), so nothing was done.", "damaged"))?;
     let dir_units = meta.dest_dir();
     let job_name = win::file_name(&dir_units).to_vec();
-    if guard::check_new_name(&std::ffi::OsString::from(win::lossy(&job_name))).is_err() || !one_name(&job_name) {
+    if !job_folder_name_ok(&job_name) {
         return Err(refused("The job's file names a job folder that is not one plain name, so nothing was done.", "damaged"));
     }
     let g = Guard::new();
