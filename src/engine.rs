@@ -577,6 +577,7 @@ impl Ctx {
             }
         };
         self.meta.layout = layout.clone();
+        self.src.layout_known(&layout.profiles);
         self.meta.status = Status::Running;
         let _ = self.save_meta();
         let order = tiers::order(layout.kind);

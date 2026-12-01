@@ -366,7 +366,7 @@ const PLACEHOLDER: u32 = 0x1000 | 0x0004_0000 | 0x0040_0000;
 /// `name` (one name) opened or made relative to the folder `root` by its handle (`NtCreateFile`
 /// with `RootDirectory`, case-blind as every Win32 open is): the handle and whether it was made,
 /// or Windows' error code.
-fn nt_open(root: HANDLE, name: &[u16], access: u32, share: u32, disposition: u32, options: u32) -> Result<(win::Handle, bool), u32> {
+pub(crate) fn nt_open(root: HANDLE, name: &[u16], access: u32, share: u32, disposition: u32, options: u32) -> Result<(win::Handle, bool), u32> {
     use windows_sys::Wdk::Foundation::OBJECT_ATTRIBUTES;
     use windows_sys::Wdk::Storage::FileSystem::NtCreateFile;
     use windows_sys::Win32::Foundation::{OBJ_CASE_INSENSITIVE, RtlNtStatusToDosError, UNICODE_STRING};
@@ -397,14 +397,35 @@ pub fn one_name(n: &[u16]) -> bool {
     !n.is_empty() && n.len() <= 255 && !n.contains(&win::BACKSLASH) && win::clean_rel(n, 255)
 }
 
-/// Attributes and reparse tag through a handle.
-fn attrs_of(h: &win::Handle) -> Option<(u32, u32)> {
+/// How a handle's attributes and reparse tag are asked (`tag_info`; a test hands in a file system
+/// that does not know the question).
+pub(crate) type TagQuery = fn(HANDLE) -> Result<(u32, u32), u32>;
+
+/// Attributes and reparse tag through a handle (`FileAttributeTagInfo`), or Windows' error code.
+pub(crate) fn tag_info(h: HANDLE) -> Result<(u32, u32), u32> {
     use windows_sys::Win32::Storage::FileSystem::{FILE_ATTRIBUTE_TAG_INFO, GetFileInformationByHandleEx};
     // SAFETY: plain data.
     let mut t: FILE_ATTRIBUTE_TAG_INFO = unsafe { std::mem::zeroed() };
     // SAFETY: the open handle and a buffer of the size given (9: FileAttributeTagInfo).
-    let ok = unsafe { GetFileInformationByHandleEx(h.0, 9, (&mut t as *mut FILE_ATTRIBUTE_TAG_INFO).cast(), size_of::<FILE_ATTRIBUTE_TAG_INFO>() as u32) } != 0;
-    ok.then_some((t.FileAttributes, t.ReparseTag))
+    let ok = unsafe { GetFileInformationByHandleEx(h, 9, (&mut t as *mut FILE_ATTRIBUTE_TAG_INFO).cast(), size_of::<FILE_ATTRIBUTE_TAG_INFO>() as u32) } != 0;
+    if ok { Ok((t.FileAttributes, t.ReparseTag)) } else { Err(win::last_error()) }
+}
+
+/// Attributes and reparse tag through a handle.
+pub(crate) fn attrs_of(h: &win::Handle) -> Option<(u32, u32)> {
+    attrs_with(h, tag_info)
+}
+
+/// `attrs_of` with the tag question given. FAT and exFAT do not know `FileAttributeTagInfo`
+/// (ERROR_INVALID_PARAMETER, or "not supported"): there the attributes come from the handle's basic
+/// information (`win::handle_basics`) with no tag (those file systems keep no reparse points), and
+/// only attributes that still carry the reparse bit answer None (window round 1, review r2).
+pub(crate) fn attrs_with(h: &win::Handle, tag: TagQuery) -> Option<(u32, u32)> {
+    match tag(h.0) {
+        Ok(x) => Some(x),
+        Err(1 | 50 | 87) => win::handle_basics(h).map(|b| b.4).filter(|a| a & REPARSE == 0).map(|a| (a, 0)),
+        Err(_) => None,
+    }
 }
 
 /// Links (names) and whether it is being deleted, through a handle.
@@ -1435,8 +1456,12 @@ impl Source for HeldSource {
             let h = self.timed(limit, g, || crate::source::create_target(&o)).ok()?;
             let up = |v: &[u16]| win::lossy(v).to_uppercase();
             let plain = attrs_of(&h).is_some_and(|(a, _)| a & REPARSE == 0 && a & DIRECTORY != 0);
-            let same_volume = win::final_path(&h, true).and_then(|f| identity::guid_prefix(&f)).is_some_and(|v| identity::guid_prefix(&o).is_some_and(|t| up(&t) == up(&v)));
-            (plain && same_volume).then_some(h)
+            let fin = win::final_path(&h, true);
+            let same_volume = fin.as_ref().and_then(|f| identity::guid_prefix(f)).is_some_and(|v| identity::guid_prefix(&o).is_some_and(|t| up(&t) == up(&v)));
+            // Judged by where it REALLY leads too (review r3): a chained junction or an 8.3
+            // spelling of a folder that holds the source, or of one inside it, is not followed.
+            let overlaps = fin.as_ref().is_none_or(|f| identity::inside(&self.root_path, f) || identity::inside(f, &self.root_path));
+            (plain && same_volume && !overlaps).then_some(h)
         });
         match held {
             Some(h) => {

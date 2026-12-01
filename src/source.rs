@@ -291,6 +291,9 @@ pub trait Source: Send + Sync {
     fn hold(&self) -> Hold {
         Hold::none()
     }
+    /// The engine knows the source's layout (its profiles, as `walk::profile_folder` reads them):
+    /// a link met on the way to a file of a resumed job is judged as the walk judges it.
+    fn layout_known(&self, _profiles: &[Vec<u16>]) {}
     /// The name-surrogate reparse point at `rel` (None: `rel` is not one). `profile_folder`: it is
     /// a profile's own top-level folder (only such a link is ever followed). Only the link itself
     /// is opened (its reparse data read), with `limit` on the guard.
@@ -409,7 +412,22 @@ pub struct Real {
     target_opens: AtomicU64,
     /// How its links' drive letters are read (FS6): found at the first link, under its guard.
     letters: std::sync::OnceLock<Letters>,
+    /// Opened by this process itself (no helper): every folder and file is reached from the root
+    /// one name at a time, relative to the folder above, as itself (`folder_at`), so a link on the
+    /// way is never passed through by Windows; a followed profile link is entered at its judged
+    /// target. (The helper proves each of its opens by the handle's final path.)
+    direct: bool,
+    /// Followed links' targets (their own local paths), by the link's relative path.
+    followed: Mutex<std::collections::HashMap<Vec<u16>, Vec<u16>>>,
+    /// The layout's profiles, once the engine knows them (`Source::layout_known`).
+    profiles: Mutex<Option<Vec<Vec<u16>>>>,
+    /// How a handle's attributes and reparse tag are asked (`companion_run::tag_info`; FAT and
+    /// exFAT answer from the basic attributes: `attrs_with`). Tests hand in one that refuses.
+    tags: crate::companion_run::TagQuery,
 }
+
+/// ERROR_REPARSE_POINT_ENCOUNTERED: a link met on the way to a folder or file, not followed.
+pub const LINK_MET: u32 = 4395;
 
 impl Real {
     /// The source at `root` (a verbatim path), opened directly or through `opener`.
@@ -423,8 +441,146 @@ impl Real {
             .and_then(|h| win::sectors(&h))
             .or_else(|| vol.and_then(|g| win::open_meta(&g).ok()).and_then(|h| win::sectors(&h)))
             .unwrap_or((512, 4096));
+        let direct = opener.is_none();
         let opener = opener.unwrap_or_else(|| Box::new(Direct { root: root.clone() }));
-        Ok(Real { root, root_final: final_path, ident, sectors, opener, target_opens: AtomicU64::new(0), letters: std::sync::OnceLock::new() })
+        Ok(Real { root, root_final: final_path, ident, sectors, opener, target_opens: AtomicU64::new(0), letters: std::sync::OnceLock::new(), direct, followed: Mutex::default(), profiles: Mutex::default(), tags: crate::companion_run::tag_info })
+    }
+
+    /// One open under the caller's limit and watchdog (a cancelled one is a timeout).
+    fn timed<T>(limit: Duration, g: &Guard, f: impl FnOnce() -> Result<T, u32>) -> Result<T, Fail> {
+        g.begin(limit, true);
+        let r = f();
+        let cancelled = g.was_cancelled();
+        g.end();
+        r.map_err(|e| if cancelled { Fail::Timeout } else { Fail::Os(e) })
+    }
+
+    /// The folder `rel` ("" the root), reached as the command line reaches it: the root opened
+    /// by its path, then each name opened relative to the folder above as itself, each under the
+    /// limit. A name surrogate on the way is entered only where the walk follows it (a profile's
+    /// own folder, at its judged target: `through`); any other is refused (`LINK_MET`), never
+    /// passed through. A data reparse folder (a cloud folder) is a folder like any other.
+    fn folder_at(&self, rel: &[u16], limit: Duration, g: &Guard) -> Result<Handle, Fail> {
+        use windows_sys::Wdk::Storage::FileSystem::{FILE_DIRECTORY_FILE, FILE_OPEN, FILE_OPEN_FOR_BACKUP_INTENT, FILE_OPEN_REPARSE_POINT, FILE_SYNCHRONOUS_IO_NONALERT};
+        let mut at = Self::timed(limit, g, || create(&self.root, true, false))?;
+        // The root it was made for, read the same way as then (`identity::locate`): a junction
+        // planted above it leads elsewhere and is answered as the source changed. An identity that
+        // was not known then (an id of zero), or cannot be read now, refuses nothing.
+        if self.ident.known() && win::handle_ident(&at).is_some_and(|i| i != self.ident) {
+            return Err(Fail::Os(ERROR_FILE_INVALID));
+        }
+        let mut prefix: Vec<u16> = Vec::new();
+        for part in rel.split(|&c| c == win::BACKSLASH).filter(|p| !p.is_empty()) {
+            prefix = win::join(&prefix, part);
+            let parent = at.0;
+            let (h, _) = Self::timed(limit, g, || crate::companion_run::nt_open(parent, part, FOLDER_ACCESS, SHARE_ALL, FILE_OPEN, FILE_DIRECTORY_FILE | FILE_OPEN_REPARSE_POINT | FILE_SYNCHRONOUS_IO_NONALERT | FILE_OPEN_FOR_BACKUP_INTENT))?;
+            at = match crate::companion_run::attrs_with(&h, self.tags) {
+                Some((a, t)) if a & FILE_ATTRIBUTE_REPARSE_POINT != 0 && t & 0x2000_0000 != 0 => self.through(&prefix, &h, limit, g)?,
+                Some(_) => h,
+                // Attributes that carry the reparse bit, or that cannot be read: not passed.
+                None => return Err(Fail::Os(LINK_MET)),
+            };
+        }
+        Ok(at)
+    }
+
+    /// The folder a link met at `rel` (`link`, opened as itself) leads to, when the walk follows
+    /// it: its target as judged when it was listed, or (a resumed job, nothing listed yet) judged
+    /// now exactly as the walk judges it. Else `LINK_MET`.
+    fn through(&self, rel: &[u16], link: &Handle, limit: Duration, g: &Guard) -> Result<Handle, Fail> {
+        let known = self.followed.lock().unwrap_or_else(|e| e.into_inner()).get(rel).cloned();
+        let target = match known {
+            Some(t) => t,
+            None => {
+                let profile_folder = self.profiles.lock().unwrap_or_else(|e| e.into_inner()).as_ref().is_some_and(|ps| ps.iter().any(|p| win::parent(rel) == p.as_slice()));
+                g.begin(limit, true);
+                let data = read_link_handle(link);
+                let _ = self.letters();
+                g.end();
+                let LinkData::Link(print, subst) = data else { return Err(Fail::Os(LINK_MET)) };
+                if !profile_folder || !self.decide(&print, &subst, true).follow {
+                    return Err(Fail::Os(LINK_MET));
+                }
+                let t = local_target(&subst, self.letters(), &drive_volume).ok_or(Fail::Os(LINK_MET))?;
+                self.target_opens.fetch_add(1, Ordering::SeqCst);
+                self.followed.lock().unwrap_or_else(|e| e.into_inner()).insert(rel.to_vec(), t.clone());
+                t
+            }
+        };
+        self.open_followed(&target, limit, g)
+    }
+
+    /// A followed link's folder by its own local path: a plain folder of the volume it names, and
+    /// (review r3) not one that holds the source or is inside it by where it REALLY leads (its
+    /// opened handle's final path: a chained junction or an 8.3 spelling slips past the text
+    /// rule). Refused: ERROR_CANT_ACCESS_FILE.
+    fn open_followed(&self, target: &[u16], limit: Duration, g: &Guard) -> Result<Handle, Fail> {
+        let h = self.opener.open_target(target, limit, g)?;
+        let attrs = win::handle_basics(&h).map_or(0, |b| b.4);
+        let up = |v: &[u16]| win::lossy(v).to_uppercase();
+        let fin = win::final_path(&h, true);
+        let same_volume = fin.as_ref().and_then(|f| crate::identity::guid_prefix(f)).is_some_and(|v| crate::identity::guid_prefix(target).is_some_and(|t| up(&t) == up(&v)));
+        let overlaps = fin.as_ref().is_none_or(|f| crate::identity::inside(&self.root_final, f) || crate::identity::inside(f, &self.root_final));
+        if attrs & FILE_ATTRIBUTE_REPARSE_POINT != 0 || attrs & FILE_ATTRIBUTE_DIRECTORY == 0 || !same_volume || overlaps {
+            return Err(Fail::Os(ERROR_CANT_ACCESS_FILE));
+        }
+        Ok(h)
+    }
+
+    /// What the walk does with a link of this data.
+    fn decide(&self, print: &[u16], subst: &[u16], profile_folder: bool) -> Link {
+        decide_link(print, subst, &self.root_final, profile_folder, self.opener.follows(), self.letters(), &drive_volume, &|g| crate::identity::disks_of(g))
+    }
+
+    /// The link at `rel` read as itself: by its path (the helper's source), or (`direct`) its
+    /// folder reached by `folder_at` and the link opened relative to it.
+    fn link_data(&self, rel: &[u16], limit: Duration, g: &Guard) -> Result<LinkData, Fail> {
+        if !self.direct {
+            let path = win::join(&self.root, rel);
+            g.begin(limit, true);
+            let r = read_link(&path);
+            let _ = self.letters();
+            let cancelled = g.was_cancelled();
+            g.end();
+            return if cancelled && !matches!(r, LinkData::Link(..)) { Err(Fail::Timeout) } else { Ok(r) };
+        }
+        use windows_sys::Wdk::Storage::FileSystem::{FILE_OPEN, FILE_OPEN_FOR_BACKUP_INTENT, FILE_OPEN_REPARSE_POINT, FILE_SYNCHRONOUS_IO_NONALERT};
+        let parent = self.folder_at(win::parent(rel), limit, g)?;
+        let name = win::file_name(rel);
+        let (h, _) = Self::timed(limit, g, || crate::companion_run::nt_open(parent.0, name, FILE_READ_ATTRIBUTES | SYNCHRONIZE, SHARE_ALL, FILE_OPEN, FILE_OPEN_REPARSE_POINT | FILE_SYNCHRONOUS_IO_NONALERT | FILE_OPEN_FOR_BACKUP_INTENT))?;
+        g.begin(limit, true);
+        let r = read_link_handle(&h);
+        let _ = self.letters();
+        g.end();
+        Ok(r)
+    }
+
+    /// The file `rel` opened relative to its folder (`folder_at`), as itself: a name surrogate is
+    /// refused; a reparse point that holds data is looked at as itself first, then opened so its
+    /// filter hands over the bytes, and must be the same file.
+    fn open_direct(&self, rel: &[u16], data_reparse: bool, limit: Duration, g: &Guard) -> Result<Handle, Fail> {
+        use windows_sys::Wdk::Storage::FileSystem::{FILE_NO_INTERMEDIATE_BUFFERING, FILE_NON_DIRECTORY_FILE, FILE_OPEN, FILE_OPEN_FOR_BACKUP_INTENT, FILE_OPEN_REPARSE_POINT, FILE_SYNCHRONOUS_IO_NONALERT};
+        let parent = self.folder_at(win::parent(rel), limit, g)?;
+        let name = win::file_name(rel);
+        let root = parent.0;
+        let surrogate = |h: &Handle| crate::companion_run::attrs_with(h, self.tags).is_none_or(|(a, t)| a & FILE_ATTRIBUTE_REPARSE_POINT != 0 && t & 0x2000_0000 != 0);
+        let options = FILE_NON_DIRECTORY_FILE | FILE_NO_INTERMEDIATE_BUFFERING | FILE_OPEN_FOR_BACKUP_INTENT;
+        if data_reparse {
+            let (look, _) = Self::timed(limit, g, || crate::companion_run::nt_open(root, name, FILE_READ_ATTRIBUTES | SYNCHRONIZE, SHARE_ALL, FILE_OPEN, FILE_NON_DIRECTORY_FILE | FILE_OPEN_REPARSE_POINT | FILE_SYNCHRONOUS_IO_NONALERT | FILE_OPEN_FOR_BACKUP_INTENT))?;
+            if surrogate(&look) {
+                return Err(Fail::Os(LINK_MET));
+            }
+            let (h, _) = Self::timed(limit, g, || crate::companion_run::nt_open(root, name, FILE_ACCESS, SHARE_ALL, FILE_OPEN, options))?;
+            if win::handle_ident(&h) != win::handle_ident(&look) {
+                return Err(Fail::Os(LINK_MET));
+            }
+            return Ok(h);
+        }
+        let (h, _) = Self::timed(limit, g, || crate::companion_run::nt_open(root, name, FILE_ACCESS, SHARE_ALL, FILE_OPEN, options | FILE_OPEN_REPARSE_POINT))?;
+        if surrogate(&h) {
+            return Err(Fail::Os(LINK_MET));
+        }
+        Ok(h)
     }
 
     /// How this source's link letters are read (FS6; asked once, under the caller's guard).
@@ -505,12 +661,12 @@ pub fn parse_listing(b: &[u8], out: &mut Vec<Entry>) {
 
 impl Source for Real {
     fn list(&self, rel: &[u16], limit: Duration, g: &Guard) -> Result<Vec<Entry>, Fail> {
-        let h = self.opener.open(rel, true, false, limit, g)?;
+        let h = if self.direct { self.folder_at(rel, limit, g)? } else { self.opener.open(rel, true, false, limit, g)? };
         list_handle(&h, limit, g)
     }
 
     fn open(&self, rel: &[u16], data_reparse: bool, limit: Duration, g: &Guard) -> Result<Box<dyn SourceFile>, Fail> {
-        let h = self.opener.open(rel, false, data_reparse, limit, g)?;
+        let h = if self.direct { self.open_direct(rel, data_reparse, limit, g)? } else { self.opener.open(rel, false, data_reparse, limit, g)? };
         // SAFETY: an unnamed manual-reset event for the overlapped reads.
         let ev = Handle::valid(unsafe { windows_sys::Win32::System::Threading::CreateEventW(std::ptr::null(), 1, 0, std::ptr::null()) }).ok_or(Fail::Os(win::last_error()))?;
         Ok(Box::new(RealFile { h, ev }))
@@ -528,44 +684,44 @@ impl Source for Real {
         self.opener.hold()
     }
 
+    fn layout_known(&self, profiles: &[Vec<u16>]) {
+        *self.profiles.lock().unwrap_or_else(|e| e.into_inner()) = Some(profiles.to_vec());
+    }
+
     fn link(&self, rel: &[u16], profile_folder: bool, limit: Duration, g: &Guard) -> Option<Link> {
         // Only a name surrogate is a link (a data reparse point is a file like any other).
-        let path = win::join(&self.root, rel);
-        g.begin(limit, true);
-        let r = read_link(&path);
-        let letters = self.letters().clone();
-        g.end();
-        let (print, subst) = match r {
+        let (print, subst) = match self.link_data(rel, limit, g).unwrap_or(LinkData::Unreadable) {
             LinkData::NotLink => return None,
             LinkData::Unreadable => return Some(Link { target: Vec::new(), inside: false, follow: false }),
             LinkData::Link(p, s) => (p, s),
         };
-        Some(decide_link(&print, &subst, &self.root_final, profile_folder, self.opener.follows(), &letters, &drive_volume, &|g| crate::identity::disks_of(g)))
+        let k = self.decide(&print, &subst, profile_folder);
+        // Review r3: a link the text rule would follow is judged by where it really leads before
+        // the walk takes it: a target that holds the source, lies inside it, is itself a link or
+        // is not a folder of the volume it names is listed as a link not followed (with where it
+        // points), never copied a second time. Only that target is opened (it is the one that
+        // would be listed next); a target that does not answer is left to the listing, as before.
+        if k.follow
+            && let Some(t) = local_target(&subst, self.letters(), &drive_volume)
+            && let Err(Fail::Os(ERROR_CANT_ACCESS_FILE)) = self.open_followed(&t, limit, g)
+        {
+            return Some(Link { target: k.target, inside: false, follow: false });
+        }
+        Some(k)
     }
 
     fn list_link(&self, rel: &[u16], limit: Duration, g: &Guard) -> Result<Vec<Entry>, Fail> {
         // The target from the link's own data again (what `link` decided on), opened itself:
-        // a link there is not followed on, and it must be a folder of the volume it names.
-        let path = win::join(&self.root, rel);
-        g.begin(limit, true);
-        let r = read_link(&path);
-        let letters = self.letters().clone();
-        let cancelled = g.was_cancelled();
-        g.end();
-        let subst = match r {
+        // a link there is not followed on, and it must be a folder of the volume it names. The
+        // files below it are opened at that target too (`folder_at`), never through the link.
+        let subst = match self.link_data(rel, limit, g)? {
             LinkData::Link(_, s) => s,
-            _ if cancelled => return Err(Fail::Timeout),
             _ => return Err(Fail::Os(ERROR_NOT_A_REPARSE_POINT)),
         };
-        let target = local_target(&subst, &letters, &drive_volume).ok_or(Fail::Os(ERROR_BAD_PATHNAME))?;
+        let target = local_target(&subst, self.letters(), &drive_volume).ok_or(Fail::Os(ERROR_BAD_PATHNAME))?;
         self.target_opens.fetch_add(1, Ordering::SeqCst);
-        let h = self.opener.open_target(&target, limit, g)?;
-        let attrs = win::handle_basics(&h).map_or(0, |b| b.4);
-        let up = |v: &[u16]| win::lossy(v).to_uppercase();
-        let same_volume = win::final_path(&h, true).and_then(|f| crate::identity::guid_prefix(&f)).is_some_and(|v| crate::identity::guid_prefix(&target).is_some_and(|t| up(&t) == up(&v)));
-        if attrs & FILE_ATTRIBUTE_REPARSE_POINT != 0 || attrs & FILE_ATTRIBUTE_DIRECTORY == 0 || !same_volume {
-            return Err(Fail::Os(ERROR_CANT_ACCESS_FILE));
-        }
+        let h = self.open_followed(&target, limit, g)?;
+        self.followed.lock().unwrap_or_else(|e| e.into_inner()).insert(rel.to_vec(), target);
         list_handle(&h, limit, g)
     }
 
@@ -839,7 +995,17 @@ pub fn decide_link(print: &[u16], subst: &[u16], root_final: &[u16], profile_fol
         (Some(t), Some(s)) => t.iter().all(|d| s.contains(d)),
         _ => false,
     };
-    Link { target, inside, follow }
+    Link { target, inside, follow: follow && target_may_follow(&own, root_final) }
+}
+
+/// Whether the window follows a profile folder's link to its own target (a local GUID path): not
+/// when that target HOLDS THE SOURCE (the source itself, the profile, its parent, `Users`, the
+/// source volume's root: everything would be copied again under the link's name). Anything else
+/// the walk follows as it always did: another volume's root on the same disk (a data partition),
+/// `Users\Public`, another or an old profile's folder. The command line's `may_follow` keeps its
+/// stricter rule on top of this one.
+pub fn target_may_follow(own: &[u16], root: &[u16]) -> bool {
+    !crate::identity::inside(root, own)
 }
 
 /// What the entry at a path says of itself as a link.
@@ -856,12 +1022,17 @@ enum LinkData {
 /// `FILE_FLAG_OPEN_REPARSE_POINT`, synchronous so the watchdog can cancel it) and asked with
 /// `FSCTL_GET_REPARSE_POINT`; what it points at is never opened.
 fn read_link(path: &[u16]) -> LinkData {
-    use windows_sys::Win32::System::IO::DeviceIoControl;
-    use windows_sys::Win32::System::Ioctl::FSCTL_GET_REPARSE_POINT;
     let p = win::z(path);
     // SAFETY: a NUL-terminated path; attributes only, the link itself, sharing everything.
     let Some(h) = Handle::valid(unsafe { CreateFileW(p.as_ptr(), FILE_READ_ATTRIBUTES, SHARE_ALL, std::ptr::null(), OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, std::ptr::null_mut()) }) else { return LinkData::Unreadable };
-    if win::handle_basics(&h).is_some_and(|b| b.4 & FILE_ATTRIBUTE_REPARSE_POINT == 0) {
+    read_link_handle(&h)
+}
+
+/// The reparse data of a link opened as itself (`FSCTL_GET_REPARSE_POINT` on its handle).
+fn read_link_handle(h: &Handle) -> LinkData {
+    use windows_sys::Win32::System::IO::DeviceIoControl;
+    use windows_sys::Win32::System::Ioctl::FSCTL_GET_REPARSE_POINT;
+    if win::handle_basics(h).is_some_and(|b| b.4 & FILE_ATTRIBUTE_REPARSE_POINT == 0) {
         return LinkData::NotLink;
     }
     let mut buf = vec![0u64; 16 * 1024 / 8];
@@ -1074,6 +1245,10 @@ impl Source for Faulty {
 
     fn hold(&self) -> Hold {
         self.inner.hold()
+    }
+
+    fn layout_known(&self, profiles: &[Vec<u16>]) {
+        self.inner.layout_known(profiles);
     }
 
     fn link(&self, rel: &[u16], profile_folder: bool, limit: Duration, g: &Guard) -> Option<Link> {

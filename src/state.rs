@@ -299,7 +299,8 @@ pub fn read_meta(path: &Path) -> Result<Meta, Bad> {
     match serde_json::from_slice::<Meta>(&b) {
         Ok(m) if m.valid() => Ok(m),
         Ok(_) => Err(Bad::Garbled("its ids or paths are not in shape".into())),
-        Err(e) => Err(Bad::Garbled(e.to_string())),
+        // A fixed phrase per class, never the parser's message (it quotes the file's text).
+        Err(e) => Err(Bad::Garbled(crate::companion::parse_word(&e).into())),
     }
 }
 

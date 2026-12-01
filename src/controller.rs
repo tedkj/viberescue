@@ -2064,6 +2064,9 @@ impl App {
         let (banner, bstate, label) = match (j.paused, j.ended) {
             (_, Some(_)) => (String::new(), 0, "Resume"),
             (Some(Pause::User), _) => ("Paused. Resume goes on from where it stopped.".to_string(), 3, "Resume"),
+            // The source's path now leads to another folder than the one the rescue started on (a
+            // disk swapped, or a link put above it): said as it is (review r3).
+            (Some(Pause::SourceGone(windows_sys::Win32::Foundation::ERROR_FILE_INVALID)), _) => ("The source folder is not the one this rescue started on (another disk, or something put in its place). Put the same disk back and press Resume.".into(), 4, "Resume"),
             (Some(Pause::SourceGone(_)), _) => ("The source disk stopped answering. Plug it in again (the same disk) and press Resume.".into(), 4, "Resume"),
             (Some(Pause::DestFull), _) => ("The destination is full. Make room on it and press Resume.".into(), 4, "Resume"),
             (Some(Pause::DestGone(_)), _) => ("The destination stopped answering. Reconnect it (plug in the disk, reach the share again) and press Resume.".into(), 4, "Resume"),

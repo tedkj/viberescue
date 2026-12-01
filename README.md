@@ -138,18 +138,18 @@ delete is said, `records_left`).
 It contacts no other machine but a destination share you gave it (and one a window job was started
 on): a source on a network drive or share is refused before anything opens it. The source may be
 a failing disk, so `check`
-reads it patiently, but it does walk the whole source, as the rescue's first walk does: one
-listing of every folder in it. On a weak disk that is real wear and time (a whole volume's
+reads it patiently, but it does walk the whole source, as the rescue's first walk does: each
+folder in it reached from the source's root one name at a time and listed once. On a weak disk that is real wear and time (a whole volume's
 folders, or the hundreds of thousands of a busy profile), so check a source once, not in a loop,
-and bound it with `--max`. One check per disk at a time (a second one is `busy`), listings only (no
+and bound it with `--max`. One check per disk at a time (a second one is `busy`), folders only (no
 file is opened, cloud placeholders are never opened or listed), each with the window's own time
 limit, and the whole check stops at `--max` with what it found (`partial`, exit 1); a read Windows
 itself hangs on cannot be ended, so the answer is printed but the process may not exit until
 Windows lets go. Links are never followed, with one exception: a profile's own Desktop,
 Documents, Downloads, Pictures, Music, Videos, Favorites, Contacts, Links, Saved Games, Searches or
 3D Objects that is a link to another folder of the same physical disk, unless that folder is a
-volume's root, the source itself, inside it or holding it (those are counted in
-`profile_links_not_followed`). The source's and the destination's paths are walked from the
+volume's root, the source itself, inside it or holding it (a link the window's rescue would follow
+and this does not is counted in `profile_links_not_followed`). The source's and the destination's paths are walked from the
 drive's root and opened only by the names found there (a name two folders answer to without case
 is refused, `ambiguous_name`). To hold its lock a check makes VibeRescue's own data folder when the
 window never ran on that PC, and only that folder. Profile names are given
