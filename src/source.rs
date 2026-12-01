@@ -295,8 +295,9 @@ pub trait Source: Send + Sync {
     /// a link met on the way to a file of a resumed job is judged as the walk judges it.
     fn layout_known(&self, _profiles: &[Vec<u16>]) {}
     /// The name-surrogate reparse point at `rel` (None: `rel` is not one). `profile_folder`: it is
-    /// a profile's own top-level folder (only such a link is ever followed). Only the link itself
-    /// is opened (its reparse data read), with `limit` on the guard.
+    /// a profile's own top-level folder (only such a link is ever followed). The link itself is
+    /// opened (its reparse data read), with `limit` on the guard; a link the walk would follow has
+    /// its target opened once more, to judge where it really leads, and let go at once.
     fn link(&self, _rel: &[u16], _profile_folder: bool, _limit: Duration, _g: &Guard) -> Option<Link> {
         None
     }
@@ -424,6 +425,24 @@ pub struct Real {
     /// How a handle's attributes and reparse tag are asked (`companion_run::tag_info`; FAT and
     /// exFAT answer from the basic attributes: `attrs_with`). Tests hand in one that refuses.
     tags: crate::companion_run::TagQuery,
+    /// What `link` judged for a profile's own top-level folder that is a link, by its relative path:
+    /// asked again within the job (the walk asks at the entry and at its listing), the same answer
+    /// without opening anything (review r4; only profile folders, so it stays small: r5).
+    judged: Mutex<std::collections::HashMap<Vec<u16>, Link>>,
+    /// A judging open of a followed link's target that failed (it did not answer, or another
+    /// error): `list_link` answers it once without opening again, so a target that hangs costs one
+    /// time limit per walk (review r5). No handle is ever kept between steps.
+    failed: Mutex<std::collections::HashMap<Vec<u16>, Fail>>,
+}
+
+/// Why a followed link's target is not entered (`Real::judge_target`).
+enum TargetNo {
+    /// The open failed (Windows' code, or a timeout).
+    Fail(Fail),
+    /// It lies inside the source: copied at its own place.
+    Inside,
+    /// It is the source or holds it, is itself a link, or is not a folder of the volume it names.
+    Off,
 }
 
 /// ERROR_REPARSE_POINT_ENCOUNTERED: a link met on the way to a folder or file, not followed.
@@ -443,7 +462,7 @@ impl Real {
             .unwrap_or((512, 4096));
         let direct = opener.is_none();
         let opener = opener.unwrap_or_else(|| Box::new(Direct { root: root.clone() }));
-        Ok(Real { root, root_final: final_path, ident, sectors, opener, target_opens: AtomicU64::new(0), letters: std::sync::OnceLock::new(), direct, followed: Mutex::default(), profiles: Mutex::default(), tags: crate::companion_run::tag_info })
+        Ok(Real { root, root_final: final_path, ident, sectors, opener, target_opens: AtomicU64::new(0), letters: std::sync::OnceLock::new(), direct, followed: Mutex::default(), profiles: Mutex::default(), tags: crate::companion_run::tag_info, judged: Mutex::default(), failed: Mutex::default() })
     }
 
     /// One open under the caller's limit and watchdog (a cancelled one is a timeout).
@@ -489,6 +508,7 @@ impl Real {
     /// now exactly as the walk judges it. Else `LINK_MET`.
     fn through(&self, rel: &[u16], link: &Handle, limit: Duration, g: &Guard) -> Result<Handle, Fail> {
         let known = self.followed.lock().unwrap_or_else(|e| e.into_inner()).get(rel).cloned();
+        let fresh = known.is_none();
         let target = match known {
             Some(t) => t,
             None => {
@@ -502,27 +522,44 @@ impl Real {
                     return Err(Fail::Os(LINK_MET));
                 }
                 let t = local_target(&subst, self.letters(), &drive_volume).ok_or(Fail::Os(LINK_MET))?;
-                self.target_opens.fetch_add(1, Ordering::SeqCst);
                 self.followed.lock().unwrap_or_else(|e| e.into_inner()).insert(rel.to_vec(), t.clone());
                 t
             }
         };
-        self.open_followed(&target, limit, g)
+        // A target already judged and listed is opened again per file: not counted (review r4).
+        self.open_followed(&target, limit, g, fresh)
     }
 
-    /// A followed link's folder by its own local path: a plain folder of the volume it names, and
-    /// (review r3) not one that holds the source or is inside it by where it REALLY leads (its
-    /// opened handle's final path: a chained junction or an 8.3 spelling slips past the text
-    /// rule). Refused: ERROR_CANT_ACCESS_FILE.
-    fn open_followed(&self, target: &[u16], limit: Duration, g: &Guard) -> Result<Handle, Fail> {
-        let h = self.opener.open_target(target, limit, g)?;
+    /// A followed link's folder by its own local path (`judge_target`), every refusal one answer:
+    /// ERROR_CANT_ACCESS_FILE. `count`: a judging open (`target_opens`).
+    fn open_followed(&self, target: &[u16], limit: Duration, g: &Guard, count: bool) -> Result<Handle, Fail> {
+        self.judge_target(target, limit, g, count).map_err(|n| match n {
+            TargetNo::Fail(f) => f,
+            TargetNo::Inside | TargetNo::Off => Fail::Os(ERROR_CANT_ACCESS_FILE),
+        })
+    }
+
+    /// A followed link's target opened by its own local path: a plain folder of the volume it
+    /// names, and (review r3) not one that lies inside the source (`Inside`) or holds it, nor a link
+    /// or a folder of another volume (`Off`), by where it REALLY leads (its opened handle's final
+    /// path: a chained junction or an 8.3 spelling slips past the text rule). `count`: a judging
+    /// open, counted in `target_opens` (review r4).
+    fn judge_target(&self, target: &[u16], limit: Duration, g: &Guard, count: bool) -> Result<Handle, TargetNo> {
+        if count {
+            self.target_opens.fetch_add(1, Ordering::SeqCst);
+        }
+        let h = self.opener.open_target(target, limit, g).map_err(TargetNo::Fail)?;
         let attrs = win::handle_basics(&h).map_or(0, |b| b.4);
         let up = |v: &[u16]| win::lossy(v).to_uppercase();
         let fin = win::final_path(&h, true);
         let same_volume = fin.as_ref().and_then(|f| crate::identity::guid_prefix(f)).is_some_and(|v| crate::identity::guid_prefix(target).is_some_and(|t| up(&t) == up(&v)));
-        let overlaps = fin.as_ref().is_none_or(|f| crate::identity::inside(&self.root_final, f) || crate::identity::inside(f, &self.root_final));
-        if attrs & FILE_ATTRIBUTE_REPARSE_POINT != 0 || attrs & FILE_ATTRIBUTE_DIRECTORY == 0 || !same_volume || overlaps {
-            return Err(Fail::Os(ERROR_CANT_ACCESS_FILE));
+        // Strictly inside: the source itself through another spelling is the whole source again.
+        if attrs & FILE_ATTRIBUTE_REPARSE_POINT == 0 && fin.as_ref().is_some_and(|f| crate::identity::inside(f, &self.root_final) && !crate::identity::inside(&self.root_final, f)) {
+            return Err(TargetNo::Inside);
+        }
+        let holds = fin.as_ref().is_none_or(|f| crate::identity::inside(&self.root_final, f));
+        if attrs & FILE_ATTRIBUTE_REPARSE_POINT != 0 || attrs & FILE_ATTRIBUTE_DIRECTORY == 0 || !same_volume || holds {
+            return Err(TargetNo::Off);
         }
         Ok(h)
     }
@@ -689,38 +726,64 @@ impl Source for Real {
     }
 
     fn link(&self, rel: &[u16], profile_folder: bool, limit: Duration, g: &Guard) -> Option<Link> {
+        // Asked again within the job (the walk asks at the entry and at its listing): the same answer.
+        if let Some(k) = self.judged.lock().unwrap_or_else(|e| e.into_inner()).get(rel) {
+            return Some(k.clone());
+        }
         // Only a name surrogate is a link (a data reparse point is a file like any other).
         let (print, subst) = match self.link_data(rel, limit, g).unwrap_or(LinkData::Unreadable) {
             LinkData::NotLink => return None,
             LinkData::Unreadable => return Some(Link { target: Vec::new(), inside: false, follow: false }),
             LinkData::Link(p, s) => (p, s),
         };
-        let k = self.decide(&print, &subst, profile_folder);
+        let mut k = self.decide(&print, &subst, profile_folder);
         // Review r3: a link the text rule would follow is judged by where it really leads before
-        // the walk takes it: a target that holds the source, lies inside it, is itself a link or
-        // is not a folder of the volume it names is listed as a link not followed (with where it
-        // points), never copied a second time. Only that target is opened (it is the one that
-        // would be listed next); a target that does not answer is left to the listing, as before.
+        // the walk takes it: a target inside the source says nothing (it is copied at its own
+        // place, review r4); one that is the source or holds it, is itself a link, is not a folder
+        // of the volume it names, or is not there (a dangling Documents link, review r4) is listed
+        // as a link not followed, with where it points: never copied a second time, never an unread
+        // folder. Only that target is opened to judge it, and let go at once: VibeRescue holds no
+        // handle on the source between steps (review r5), so its listing opens it again. A target
+        // that does not answer, or refuses this account, is left to the listing, which answers that
+        // failure once without opening again (`failed`: one time limit per walk).
         if k.follow
             && let Some(t) = local_target(&subst, self.letters(), &drive_volume)
-            && let Err(Fail::Os(ERROR_CANT_ACCESS_FILE)) = self.open_followed(&t, limit, g)
         {
-            return Some(Link { target: k.target, inside: false, follow: false });
+            match self.judge_target(&t, limit, g, true) {
+                Ok(h) => drop(h),
+                Err(TargetNo::Inside) => k = Link { target: k.target, inside: true, follow: false },
+                Err(TargetNo::Off | TargetNo::Fail(Fail::Os(ERROR_FILE_NOT_FOUND | ERROR_PATH_NOT_FOUND))) => k = Link { target: k.target, inside: false, follow: false },
+                Err(TargetNo::Fail(f)) => {
+                    self.failed.lock().unwrap_or_else(|e| e.into_inner()).insert(rel.to_vec(), f);
+                }
+            }
+        }
+        // Remembered for a profile's own folder only (the one kind of link ever followed).
+        if profile_folder {
+            self.judged.lock().unwrap_or_else(|e| e.into_inner()).insert(rel.to_vec(), k.clone());
         }
         Some(k)
     }
 
     fn list_link(&self, rel: &[u16], limit: Duration, g: &Guard) -> Result<Vec<Entry>, Fail> {
-        // The target from the link's own data again (what `link` decided on), opened itself:
-        // a link there is not followed on, and it must be a folder of the volume it names. The
-        // files below it are opened at that target too (`folder_at`), never through the link.
-        let subst = match self.link_data(rel, limit, g)? {
-            LinkData::Link(_, s) => s,
+        // A judging open that just failed is the listing's answer, once (review r5).
+        if let Some(f) = self.failed.lock().unwrap_or_else(|e| e.into_inner()).remove(rel) {
+            return Err(f);
+        }
+        // The link's own data again, judged again as `link` judged it for what is there NOW (a
+        // link re-pointed since is judged on its new target), then its target opened itself and
+        // judged by where it really leads: a link there is not followed on, and it must be a folder
+        // of the volume it names. The files below it are opened at that target too (`folder_at`),
+        // never through the link. The open is let go after the listing.
+        let (print, subst) = match self.link_data(rel, limit, g)? {
+            LinkData::Link(p, s) => (p, s),
             _ => return Err(Fail::Os(ERROR_NOT_A_REPARSE_POINT)),
         };
+        if !self.decide(&print, &subst, true).follow {
+            return Err(Fail::Os(LINK_MET));
+        }
         let target = local_target(&subst, self.letters(), &drive_volume).ok_or(Fail::Os(ERROR_BAD_PATHNAME))?;
-        self.target_opens.fetch_add(1, Ordering::SeqCst);
-        let h = self.open_followed(&target, limit, g)?;
+        let h = self.open_followed(&target, limit, g, false)?;
         self.followed.lock().unwrap_or_else(|e| e.into_inner()).insert(rel.to_vec(), target);
         list_handle(&h, limit, g)
     }
