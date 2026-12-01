@@ -1319,17 +1319,23 @@ pub fn itself(path: &[u16]) -> Result<Option<win::Ident>, u32> {
 /// `itself`, and the file system's name of the volume or share it is on (from the same handle).
 fn itself_fs(path: &[u16]) -> Result<(Option<win::Ident>, String), u32> {
     use windows_sys::Win32::Foundation::ERROR_STOPPED_ON_SYMLINK;
-    use windows_sys::Win32::Storage::FileSystem::{CreateFileW, FILE_ATTRIBUTE_TAG_INFO, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_READ_ATTRIBUTES, GetFileInformationByHandleEx, GetVolumeInformationByHandleW, OPEN_EXISTING};
+    use windows_sys::Win32::Storage::FileSystem::{CreateFileW, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_READ_ATTRIBUTES, GetVolumeInformationByHandleW, OPEN_EXISTING};
     let p = win::z(path);
     // SAFETY: a NUL-terminated path; attributes only, the thing itself; the handle is owned below.
     let h = win::Handle::valid(unsafe { CreateFileW(p.as_ptr(), FILE_READ_ATTRIBUTES, crate::source::SHARE_ALL, std::ptr::null(), OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, std::ptr::null_mut()) }).ok_or_else(win::last_error)?;
-    let mut t: FILE_ATTRIBUTE_TAG_INFO = unsafe { std::mem::zeroed() };
-    // SAFETY: the open handle and a buffer of the size given (9: FileAttributeTagInfo).
-    let ok = unsafe { GetFileInformationByHandleEx(h.0, 9, (&mut t as *mut FILE_ATTRIBUTE_TAG_INFO).cast(), std::mem::size_of::<FILE_ATTRIBUTE_TAG_INFO>() as u32) } != 0;
-    if !ok {
-        return Err(win::last_error());
-    }
-    if t.FileAttributes & 0x400 != 0 && t.ReparseTag & 0x2000_0000 != 0 {
+    // FAT and exFAT do not answer the tag question (error 87): their basic attributes as the
+    // window's reads take them (`attrs_with`), and a reparse bit there all the same is a link of
+    // no known kind (round 6: every source on a stick was "not answering" before).
+    let (attrs, tag) = match crate::companion_run::tag_info(h.0) {
+        Ok(x) => x,
+        Err(1 | 50 | 87) => match win::handle_basics(&h) {
+            Some(b) if b.4 & 0x400 == 0 => (b.4, 0),
+            Some(_) => return Err(ERROR_STOPPED_ON_SYMLINK),
+            None => return Err(win::last_error()),
+        },
+        Err(e) => return Err(e),
+    };
+    if attrs & 0x400 != 0 && tag & 0x2000_0000 != 0 {
         return Err(ERROR_STOPPED_ON_SYMLINK);
     }
     let mut name = [0u16; 64];
