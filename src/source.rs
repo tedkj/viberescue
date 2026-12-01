@@ -723,6 +723,8 @@ impl Source for Real {
 
     fn layout_known(&self, profiles: &[Vec<u16>]) {
         *self.profiles.lock().unwrap_or_else(|e| e.into_inner()) = Some(profiles.to_vec());
+        // A job (re)starts here: no judging failure of an earlier walk is answered (review r6).
+        self.failed.lock().unwrap_or_else(|e| e.into_inner()).clear();
     }
 
     fn link(&self, rel: &[u16], profile_folder: bool, limit: Duration, g: &Guard) -> Option<Link> {
@@ -753,9 +755,11 @@ impl Source for Real {
                 Ok(h) => drop(h),
                 Err(TargetNo::Inside) => k = Link { target: k.target, inside: true, follow: false },
                 Err(TargetNo::Off | TargetNo::Fail(Fail::Os(ERROR_FILE_NOT_FOUND | ERROR_PATH_NOT_FOUND))) => k = Link { target: k.target, inside: false, follow: false },
-                Err(TargetNo::Fail(f)) => {
+                // Remembered only for the disk's own answers (no answer, an error); review r6.
+                Err(TargetNo::Fail(f @ (Fail::Timeout | Fail::Os(_)))) => {
                     self.failed.lock().unwrap_or_else(|e| e.into_inner()).insert(rel.to_vec(), f);
                 }
+                Err(TargetNo::Fail(_)) => {}
             }
         }
         // Remembered for a profile's own folder only (the one kind of link ever followed).
@@ -789,6 +793,9 @@ impl Source for Real {
     }
 
     fn root_answers(&self, g: &Guard) -> Answer {
+        // Asked after an error and at every Resume: a judging failure from before is no answer for
+        // the walk that follows; it opens the target again (review r6).
+        self.failed.lock().unwrap_or_else(|e| e.into_inner()).clear();
         g.begin(Duration::from_secs(10), true);
         let r = crate::identity::locate(&self.root);
         g.end();
