@@ -435,7 +435,7 @@ fn standard_of(h: HANDLE) -> Option<(u32, bool, u64)> {
     let mut s: FILE_STANDARD_INFO = unsafe { std::mem::zeroed() };
     // SAFETY: the open handle and a buffer of the size given (1: FileStandardInfo).
     let ok = unsafe { GetFileInformationByHandleEx(h, 1, (&mut s as *mut FILE_STANDARD_INFO).cast(), size_of::<FILE_STANDARD_INFO>() as u32) } != 0;
-    ok.then_some((s.NumberOfLinks, s.DeletePending, s.EndOfFile.max(0) as u64))
+    ok.then_some((s.NumberOfLinks, s.DeletePending != 0, s.EndOfFile.max(0) as u64))
 }
 
 /// An identity through a raw handle (volume serial and file id).
@@ -867,7 +867,7 @@ impl crate::dest::Dest for HeldDest {
             Err(e) => return Err(e),
         };
         self.0.may_touch(&key, &h)?;
-        let d = FILE_DISPOSITION_INFO { DeleteFile: true };
+        let d = FILE_DISPOSITION_INFO { DeleteFile: 1 };
         // SAFETY: the open file (opened with DELETE access) and the struct of the size given (4).
         if unsafe { SetFileInformationByHandle(h.0, 4, (&d as *const FILE_DISPOSITION_INFO).cast(), size_of::<FILE_DISPOSITION_INFO>() as u32) } == 0 {
             return Err(win::last_error());
@@ -1191,7 +1191,7 @@ fn forget_by_handle(dir: &win::Handle, id: &str, known: &[(String, win::Ident)])
         if plain_file(&h).is_err() || ident.is_some_and(|i| win::handle_ident(&h) != Some(i)) {
             continue;
         }
-        let d = FILE_DISPOSITION_INFO { DeleteFile: true };
+        let d = FILE_DISPOSITION_INFO { DeleteFile: 1 };
         // SAFETY: the open file (opened with DELETE access) and the struct of the size given (4).
         unsafe { SetFileInformationByHandle(h.0, 4, (&d as *const FILE_DISPOSITION_INFO).cast(), size_of::<FILE_DISPOSITION_INFO>() as u32) };
     }
@@ -2337,7 +2337,7 @@ fn delete_plain(dir: &win::Handle, name: &str) {
     if plain_file(&h).is_err() {
         return;
     }
-    let d = FILE_DISPOSITION_INFO { DeleteFile: true };
+    let d = FILE_DISPOSITION_INFO { DeleteFile: 1 };
     // SAFETY: the open file (opened with DELETE access) and the struct of the size given (4).
     unsafe { SetFileInformationByHandle(h.0, 4, (&d as *const FILE_DISPOSITION_INFO).cast(), size_of::<FILE_DISPOSITION_INFO>() as u32) };
 }
@@ -2510,7 +2510,7 @@ fn records_of(state_folder: &guard::OwnFolder, state_dir: &Path, held: &HeldDest
 fn clear_left_over(dest: HANDLE, job: &str, f: &ClaimedFolder) {
     use windows_sys::Win32::Storage::FileSystem::{FILE_DISPOSITION_INFO, SetFileInformationByHandle};
     let dispose = |h: &win::Handle| {
-        let d = FILE_DISPOSITION_INFO { DeleteFile: true };
+        let d = FILE_DISPOSITION_INFO { DeleteFile: 1 };
         // SAFETY: an open handle with DELETE access and the struct of the size given (4).
         unsafe { SetFileInformationByHandle(h.0, 4, (&d as *const FILE_DISPOSITION_INFO).cast(), size_of::<FILE_DISPOSITION_INFO>() as u32) != 0 }
     };

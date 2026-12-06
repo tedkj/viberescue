@@ -399,7 +399,7 @@ impl Part for RealPart {
     }
 
     fn delete(mut self: Box<Self>) -> Result<(), u32> {
-        let info = FILE_DISPOSITION_INFO { DeleteFile: true };
+        let info = FILE_DISPOSITION_INFO { DeleteFile: 1 };
         // SAFETY: a plain struct and its size; the handle has DELETE access.
         let ok = unsafe { SetFileInformationByHandle(self.h(), FileDispositionInfo, (&info as *const FILE_DISPOSITION_INFO).cast(), size_of::<FILE_DISPOSITION_INFO>() as u32) } != 0;
         let e = win::last_error();
@@ -418,7 +418,7 @@ pub fn rename_handle(h: &Handle, to: &[u16]) -> Result<(), u32> {
     // SAFETY: the buffer holds the header and the name with its NUL; 8-aligned.
     unsafe {
         let info = buf.as_mut_ptr() as *mut FILE_RENAME_INFO;
-        (*info).Anonymous.ReplaceIfExists = false;
+        (*info).Anonymous.ReplaceIfExists = 0;
         (*info).RootDirectory = std::ptr::null_mut();
         (*info).FileNameLength = (name.len() * 2) as u32;
         let dst = (buf.as_mut_ptr() as *mut u8).add(head) as *mut u16;

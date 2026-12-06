@@ -243,8 +243,7 @@ cargo build --release --locked
 ```
 
 The app is then at `target\release\viberescue.exe`, its command line at
-`target\release\viberescue-cli.exe`. `vendor/` holds Slint's `i-slint-core` with
-one small repaint fix; `vendor/README.md` says what changed and why.
+`target\release\viberescue-cli.exe`.
 
 ### Building the installer
 
