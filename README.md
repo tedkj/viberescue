@@ -170,7 +170,7 @@ A real run (paths shortened):
 > VibeRescue-cli.exe check C:\...\disk\src --to C:\...\disk\dest
 {
   "app": "viberescue",
-  "version": "0.2.0-preview",
+  "version": "0.2.1-preview",
   "contract": 2,
   "elevated": false,
   "command": "check",
@@ -231,7 +231,7 @@ certificate's name): right-click the file, Properties › Digital Signatures. Co
 installer's SHA-256 with the one on the release page:
 
 ```powershell
-Get-FileHash .\VibeRescue_0.2.0-preview_x64-setup.exe
+Get-FileHash .\VibeRescue_0.2.1-preview_x64-setup.exe
 ```
 
 ## Building from source
