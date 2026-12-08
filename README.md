@@ -30,7 +30,9 @@ values (VibeCheckup does that).
   the app itself never runs as admin. While such a rescue runs (up to 72 hours), the helper hands
   the app open handles to that profile's files, so a program running as you could reach those
   files through the app. The helper is this same program, VibeRescue.exe, started again with
-  administrator rights. The Windows prompt shows its publisher. Check it before you agree.
+  administrator rights. The Windows prompt shows its publisher. Check it before you agree. It
+  also works when a standard user types an administrator's name and password (or PIN) at the
+  Windows prompt.
 - **Machine-wide record:** the command line, run from a shell started as administrator, keeps
   what it checked and started in `HKLM\SOFTWARE\VibeRescue\CommandLine` (administrators write,
   users read), so a file in your own folders cannot steer it. Uninstalling leaves that key; an

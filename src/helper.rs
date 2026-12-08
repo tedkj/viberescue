@@ -4,9 +4,15 @@
 //! rejected, a DACL for the current user's SID and elevated Administrators, so a helper running
 //! as an administrator whose password a standard user typed can connect), then relaunches its own exe from its final
 //! path with `ShellExecuteExW` verb `runas`: `VibeRescue.exe --helper rescue-open <pipe>` (one UAC
-//! prompt; declining leaves the job without that profile). Both ends check each other: the client
-//! must be the PID ShellExecuteEx returned running this very exe (compared by file identity), and
-//! the helper connects at identification level and checks the server the same way.
+//! prompt; declining leaves the job without that profile). The pipe is listening before the
+//! launch, so a helper that connects and ends at once is still seen. Both ends check each other:
+//! the client must be the PID ShellExecuteEx returned running this very exe (compared by file
+//! identity, asked through the handle the launch gave back), and the helper connects at
+//! identification level and checks the server the same way, by its id. A helper running as
+//! another account's administrator may not open the app's process by default, so before the
+//! launch the app lets elevated Administrators ask which exe it runs and hand it handles (those
+//! rights only); a helper that still cannot ends with its own code, and the app says in plain
+//! words what happened and what to do.
 //!
 //! `rescue-open` lives for the job. The helper enables SeBackupPrivilege, takes the source root
 //! (a local volume's GUID path and a folder below it: no drive letters, which differ between the
@@ -399,6 +405,61 @@ mod sys {
         ok.then(|| buf[..n as usize].to_vec())
     }
 
+    /// What elevated Administrators may do to the app's process: ask which exe it runs, and put
+    /// handles into it (the helper hands over the files it opened that way), nothing more. The
+    /// helper opens the app with exactly these. The right to duplicate handles also lets the one
+    /// holding it copy the app's handles out, which an elevated administrator can do anyway.
+    pub const ADMIN_RIGHTS: u32 = PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_DUP_HANDLE;
+
+    /// Adds one entry to this process's own access list: Administrators get `ADMIN_RIGHTS`. A
+    /// process's default list admits only its own account, SYSTEM and its logon session, so a
+    /// helper running as another account's administrator could neither check it is talking to
+    /// VibeRescue nor hand it files. An unelevated administrator holds Administrators deny-only, so
+    /// only an elevated one gains this, and an elevated administrator can already do far more.
+    /// The entries already there stay as they are. Ok, or the Win32 code (the caller carries on:
+    /// the helper then ends with its own code and the app says what to do).
+    pub fn admit_admins() -> Result<(), u32> {
+        use windows_sys::Win32::Security::Authorization::{EXPLICIT_ACCESS_W, GRANT_ACCESS, GetSecurityInfo, NO_MULTIPLE_TRUSTEE, SE_KERNEL_OBJECT, SetEntriesInAclW, SetSecurityInfo, TRUSTEE_IS_SID, TRUSTEE_IS_WELL_KNOWN_GROUP, TRUSTEE_W};
+        let mut admins = vec![0u64; (SECURITY_MAX_SID_SIZE as usize).div_ceil(8)];
+        let mut admins_len = SECURITY_MAX_SID_SIZE;
+        // SAFETY: a buffer of SECURITY_MAX_SID_SIZE bytes for the well-known SID, its size given.
+        if unsafe { CreateWellKnownSid(WinBuiltinAdministratorsSid, std::ptr::null_mut(), admins.as_mut_ptr().cast(), &mut admins_len) } == 0 {
+            return Err(win::last_error());
+        }
+        // SAFETY: the pseudo handle of this process (all access, READ_CONTROL and WRITE_DAC with
+        // it); `dacl` points into `sd`, which the system allocated and is freed once below, after
+        // the last use of `dacl`; the new list is the system's too, freed once after it is set.
+        unsafe {
+            let me = GetCurrentProcess();
+            let mut dacl: *mut ACL = std::ptr::null_mut();
+            let mut sd: PSECURITY_DESCRIPTOR = std::ptr::null_mut();
+            let e = GetSecurityInfo(me, SE_KERNEL_OBJECT, DACL_SECURITY_INFORMATION, std::ptr::null_mut(), std::ptr::null_mut(), &mut dacl, std::ptr::null_mut(), &mut sd);
+            if e != ERROR_SUCCESS {
+                return Err(e);
+            }
+            if dacl.is_null() {
+                // No list at all admits everyone already; a list of one entry would shut out the rest.
+                LocalFree(sd as HLOCAL);
+                return Ok(());
+            }
+            let ea = EXPLICIT_ACCESS_W {
+                grfAccessPermissions: ADMIN_RIGHTS,
+                grfAccessMode: GRANT_ACCESS,
+                grfInheritance: NO_INHERITANCE,
+                Trustee: TRUSTEE_W { pMultipleTrustee: std::ptr::null_mut(), MultipleTrusteeOperation: NO_MULTIPLE_TRUSTEE, TrusteeForm: TRUSTEE_IS_SID, TrusteeType: TRUSTEE_IS_WELL_KNOWN_GROUP, ptstrName: admins.as_mut_ptr().cast() },
+            };
+            let mut new: *mut ACL = std::ptr::null_mut();
+            let e = SetEntriesInAclW(1, &ea, dacl, &mut new);
+            LocalFree(sd as HLOCAL);
+            if e != ERROR_SUCCESS {
+                return Err(e);
+            }
+            let e = SetSecurityInfo(me, SE_KERNEL_OBJECT, DACL_SECURITY_INFORMATION, std::ptr::null_mut(), std::ptr::null_mut(), new, std::ptr::null());
+            LocalFree(new as HLOCAL);
+            if e == ERROR_SUCCESS { Ok(()) } else { Err(e) }
+        }
+    }
+
     /// The exit code of a process that has ended, after waiting at most `limit` for it.
     pub fn exit_code(h: HANDLE, limit: Duration) -> Option<u32> {
         let mut code = 0u32;
@@ -734,8 +795,8 @@ pub use sys::{elevated, same_file};
 pub const EXIT_WRONG_PIPE: i32 = 5;
 /// The helper's exit code when the app's process could not be asked or opened for handles: the
 /// helper runs as an administrator of another account (a standard user typed an administrator's
-/// password at the prompt), and Windows keeps that account out of this user's processes. The
-/// app reads it to say so in plain words.
+/// password at the prompt), and Windows still kept it out of this user's process although the
+/// app let elevated Administrators in first. The app reads it to say so in plain words.
 pub const EXIT_NO_REACH: i32 = 8;
 
 /// The helper's whole life (`VibeRescue.exe --helper rescue-open <pipe>`): the exit code.
@@ -1207,12 +1268,26 @@ impl crate::source::Opener for HelperOpener {
 }
 
 /// Why a helper that connected ended before it answered, from its exit code (None: unknown).
+/// The words for `EXIT_NO_REACH` show only when the helper still could not reach the app.
 pub fn ended_words(code: Option<u32>) -> String {
     match code {
-        Some(c) if c == EXIT_NO_REACH as u32 => "Windows ran it as another account's administrator, and that account may not hand files to a window of this account. Sign in as that administrator and run VibeRescue there".into(),
+        Some(c) if c == EXIT_NO_REACH as u32 => "it ran as the administrator whose password was typed, and Windows did not let it check VibeRescue and hand it files, so nothing was read. Sign in to Windows as that administrator and run VibeRescue there, or use an account that is an administrator itself".into(),
         _ => "the helper ended before it answered".into(),
     }
 }
+
+/// The helper Windows started connected, but its exe could not be checked through the handle
+/// the launch gave back.
+pub fn unchecked_helper() -> String {
+    "Windows started it, but VibeRescue could not check that it is VibeRescue, so it was closed and nothing was read".into()
+}
+
+/// The alarm for a process on the helper's pipe that is not the one VibeRescue started.
+pub const STRANGER: &str = "something else connected to the helper's pipe: it was closed";
+
+/// How long the app waits for a helper that broke off to end, to read why from its exit code.
+/// Only a failure waits this long; a helper ending on its own takes far less, even on a busy PC.
+const ENDED_WAIT: Duration = Duration::from_secs(5);
 
 /// After the connect: the helper's hello (its pid must be the client's), the root, the reader
 /// thread. `pid` is the process we started.
@@ -1232,7 +1307,7 @@ fn session(pipe: Handle, process: Option<Handle>, pid: u32, root: &[u16]) -> Sta
             Ok(0) if broke => return Start::Failed("the helper's pipe broke".into()),
             Ok(0) => {
                 // Its exit code says why (it writes nothing to a pipe whose server it could not prove).
-                let code = process.as_ref().and_then(|p| sys::exit_code(p.0, Duration::from_secs(3)));
+                let code = process.as_ref().and_then(|p| sys::exit_code(p.0, ENDED_WAIT));
                 return Start::NeverConnected(ended_words(code));
             }
             Ok(n) => n,
@@ -1368,33 +1443,66 @@ fn close_foreign(h: u64) {
 /// Start the helper for `root` (a `\\?\Volume{…}\<folder>` path): the pipe, the relaunch (one
 /// UAC prompt), the connect with both identity checks, the root. On the calling (worker) thread.
 pub fn start(root: &[u16], hwnd: isize, stop: &AtomicBool) -> Start {
+    start_with(root, stop, |name| {
+        // The helper may run as another account's administrator (a password typed at the
+        // prompt): let it check this process and hand it files. If that fails, the helper says
+        // so by its exit code.
+        let _ = sys::admit_admins();
+        sys::relaunch(name, hwnd)
+    })
+}
+
+/// `start` with the launch given (the tests launch a process of their own): listen on the pipe,
+/// launch, wait for the connect, check the client, then the session.
+fn start_with(root: &[u16], stop: &AtomicBool, launch: impl FnOnce(&str) -> Result<Handle, u32>) -> Start {
     use windows_sys::Win32::System::Pipes::{ConnectNamedPipe, GetNamedPipeClientProcessId};
     let name = pipe_name(&win::random16());
     let server = match sys::create_server(&name) {
         Ok(h) => h,
         Err(e) => return Start::Failed(e),
     };
-    let process = match sys::relaunch(&name, hwnd) {
+    // Listen before the launch: a helper that connects and ends at once (one that could not
+    // reach the app) is still seen connecting, and its exit code says why.
+    let ev = sys::event();
+    let mut ov = sys::overlapped(&ev);
+    // SAFETY: an overlapped connect on our pipe; `ov` and its event live until the connect is
+    // done, or cancelled and finished (below, or in `sys::wait`).
+    let r = unsafe { ConnectNamedPipe(server.0, &mut ov) };
+    let err = win::last_error();
+    let pending = if r != 0 || err == ERROR_PIPE_CONNECTED {
+        false
+    } else if err == ERROR_IO_PENDING {
+        true
+    } else {
+        return Start::Failed(format!("the pipe did not wait ({})", crate::host::error_text(err)));
+    };
+    let process = match launch(&name) {
         Ok(p) => p,
-        Err(ERROR_CANCELLED) => return Start::Declined,
-        Err(e) => return Start::Failed(format!("the helper did not start ({})", crate::host::error_text(e))),
+        Err(e) => {
+            if pending {
+                // SAFETY: cancel our own connect, then wait for it to finish with `ov`.
+                unsafe {
+                    windows_sys::Win32::System::IO::CancelIoEx(server.0, &ov);
+                    let mut n = 0u32;
+                    windows_sys::Win32::System::IO::GetOverlappedResult(server.0, &ov, &mut n, 1);
+                }
+            }
+            return if e == ERROR_CANCELLED { Start::Declined } else { Start::Failed(format!("the helper did not start ({})", crate::host::error_text(e))) };
+        }
     };
     // SAFETY: the process we started.
     let pid = unsafe { windows_sys::Win32::System::Threading::GetProcessId(process.0) };
-    let ev = sys::event();
-    let mut ov = sys::overlapped(&ev);
-    // SAFETY: an overlapped connect on our pipe.
-    let r = unsafe { ConnectNamedPipe(server.0, &mut ov) };
-    let err = win::last_error();
-    if r == 0 && err != ERROR_PIPE_CONNECTED {
-        if err != ERROR_IO_PENDING {
-            return Start::Failed(format!("the pipe did not wait ({})", crate::host::error_text(err)));
-        }
+    if pending {
         match sys::wait(server.0, &mut ov, Some(Instant::now() + CONNECT_WAIT), stop, process.0) {
             sys::End::Done(_) => {}
             sys::End::Deadline => return Start::NeverConnected("the helper did not connect within 2 minutes".into()),
             sys::End::Stopped => return Start::Failed("stopped".into()),
-            sys::End::ProcessGone => return Start::NeverConnected("the helper ended before it connected".into()),
+            sys::End::ProcessGone => {
+                return Start::NeverConnected(match sys::exit_code(process.0, ENDED_WAIT) {
+                    Some(c) if c == EXIT_NO_REACH as u32 => ended_words(Some(c)),
+                    _ => "the helper ended before it connected".into(),
+                });
+            }
             sys::End::Error(e) => return Start::Failed(format!("the pipe failed ({})", crate::host::error_text(e))),
         }
     }
@@ -1402,14 +1510,22 @@ pub fn start(root: &[u16], hwnd: isize, stop: &AtomicBool) -> Start {
     // SAFETY: a plain query on our pipe.
     let ok = unsafe { GetNamedPipeClientProcessId(server.0, &mut client) } != 0;
     // The client must be the process we launched (by id) running this very exe, asked through
-    // the handle the launch gave back: a helper running as another account's administrator may
-    // refuse to be opened again by its id.
+    // the handle the launch gave back: a helper running as another account's administrator
+    // refuses to be opened again by its id.
     let same = match (sys::own_exe(), sys::image_of_handle(process.0)) {
         (Some(a), Some(b)) => sys::same_file(&a, &b),
         _ => false,
     };
-    if !ok || client != pid || !same {
-        return Start::Failed("something else connected to the helper's pipe: it was closed".into());
+    if !(ok && pid != 0 && client == pid && same) {
+        if ok && pid != 0 && client != pid {
+            return Start::Failed(STRANGER.into());
+        }
+        // Our helper, or a client already gone: a helper that ended says why by its code.
+        return match sys::exit_code(process.0, ENDED_WAIT) {
+            Some(code) => Start::NeverConnected(ended_words(Some(code))),
+            None if ok => Start::Failed(unchecked_helper()),
+            None => Start::Failed(STRANGER.into()),
+        };
     }
     session(server, Some(process), pid, root)
 }
