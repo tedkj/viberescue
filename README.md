@@ -27,12 +27,20 @@ values (VibeCheckup does that).
 - **Admin rights:** only to read another user's profile (the usual case for a disk taken out of
   another PC): one Windows prompt, and a short helper that only opens the files and folders. The
   app does all the reading itself, the helper never reads a file's contents and never writes, and
-  the app itself never runs as admin.
+  the app itself never runs as admin. While such a rescue runs (up to 72 hours), the helper hands
+  the app open handles to that profile's files, so a program running as you could reach those
+  files through the app.
+- **Machine-wide record:** the command line, run from a shell started as administrator, keeps
+  what it checked and started in `HKLM\SOFTWARE\VibeRescue\CommandLine` (administrators write,
+  users read), so a file in your own folders cannot steer it. Uninstalling leaves that key; an
+  administrator can remove it with `reg delete "HKLM\SOFTWARE\VibeRescue" /f`.
 - **Keeps:** settings in `%APPDATA%\com.tedkj.viberescue` and each rescue's progress in
   `%LOCALAPPDATA%\com.tedkj.viberescue`. Run from a USB stick (or with a file named `portable`
   next to the exe) it keeps them in `VibeRescue-data` beside the exe instead, so it fits a field
   kit. A rescue's records (the owner's name if you typed one, both disks, where it went, and for a
-  rescue that never finished its file list and log) stay there until you delete them.
+  rescue that never finished its file list and log) stay there until you delete them. Each job
+  record also keeps this PC's machine ID (Windows' MachineGuid), so a stick carried between PCs
+  offers each PC only its own jobs.
 
 ## What it connects to
 
