@@ -1,6 +1,6 @@
 [package]
 name = "viberescue"
-version = "0.2.2-preview"
+version = "0.2.3"
 description = "VibeRescue: Files off a dying disk, gently: documents and pictures first, every copy checked, and a report of what was not saved."
 authors = ["Ted K. Johansen"]
 license = "AGPL-3.0-only"
