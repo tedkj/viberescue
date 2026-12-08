@@ -29,7 +29,8 @@ values (VibeCheckup does that).
   app does all the reading itself, the helper never reads a file's contents and never writes, and
   the app itself never runs as admin. While such a rescue runs (up to 72 hours), the helper hands
   the app open handles to that profile's files, so a program running as you could reach those
-  files through the app.
+  files through the app. The helper is this same program, VibeRescue.exe, started again with
+  administrator rights. The Windows prompt shows its publisher. Check it before you agree.
 - **Machine-wide record:** the command line, run from a shell started as administrator, keeps
   what it checked and started in `HKLM\SOFTWARE\VibeRescue\CommandLine` (administrators write,
   users read), so a file in your own folders cannot steer it. Uninstalling leaves that key; an
@@ -41,12 +42,21 @@ values (VibeCheckup does that).
   rescue that never finished its file list and log) stay there until you delete them. Each job
   record also keeps this PC's machine ID (Windows' MachineGuid), so a stick carried between PCs
   offers each PC only its own jobs.
+- **Uninstalling** removes the two exes, the licence files, the Start menu shortcut and the
+  uninstall entry. The settings and progress folders above stay, with any rescue records in them,
+  and so does the machine-wide key. If the installed copy ran portable, its `VibeRescue-data`
+  folder stays in the install folder, and the uninstaller says where.
 
 ## What it connects to
 
 Nothing, except getvibeware.com when you press About's "Check this install" (and the network
 share, if you pick one as the destination). No accounts, no tracking. The command line connects
 to nothing but a destination on a mapped network drive you give it (or put its `--out` file on).
+
+"Check this install" fetches the signed release list. The signature part of the check stays
+offline, so it does not ask whether the signing certificate was revoked. It compares each file
+with the signed release list instead. An old copy of that list can hide that a newer version
+exists. It cannot make a changed file pass.
 
 ## From a script or an AI agent
 
@@ -78,27 +88,53 @@ end in `.json`, when its folder does not exist, when it would land in VibeRescue
 | `history [--limit N]` | The checks the command line saved, and how their jobs stand |
 | `start run\|resume ...`, `status <run>`, `stop <run>`, `runs` | A rescue in the background (one at a time); `stop` is the window's close: the job stays resumable |
 
-The command line can do what the window does, the window's way. The rescue runs with VibeRescue's
-own engine, exactly as the window runs it, and the command line **never raises itself to
-administrator**: no UAC prompt, no helper. In a shell you already started as administrator it
-turns on that shell's backup privilege, the same step the window's helper takes after its one
-prompt, and then reads another user's profile like any other source (`backup_privilege` says so);
-that is the window's own risk, without a prompt of its own: an agent in an elevated shell reads any
-profile on any disk. Not elevated, another user's profile answers `needs_admin` (exit 0) and saves
-no pre-flight, and what this account cannot read inside a source is counted (`needs_admin`) and
-listed in the window's report. A job started from an elevated shell is saved as needing
-administrator rights, as the window saves one: the window asks for them at a resume, and the
-command line resumes it from an elevated shell. Because any program of your account can write
-VibeRescue's data folder, an elevated shell never takes a saved check or job file on its word
-alone: a check it made is bound in an administrators-only record
-(`HKLM\SOFTWARE\VibeRescue\CommandLine`, Administrators write, Users read) and used up by its run
-(`check_unbound` otherwise), and it resumes or ends only a job an elevated run of the command line
-recorded there, its source and job folder proved again (`no_record`, `changed`). It only ever reads the source (no pre-read, no
-second pass of its own, no read-back of the source: each copy is checked by reading the
-destination back). `run` takes only a check id: the source and the destination are walked again
-and compared with the check by identity (`changed` otherwise), and every refusal of `check` is
-judged again (the same disk, inside the source, VibeRescue's own folders, a source on a network
-drive, disks Windows cannot tell apart), with the free space measured again.
+The command line can do what the window does, the window's way.
+
+### The short version
+
+- It runs VibeRescue's own rescue engine, as the window does, and never asks for administrator
+  rights itself.
+- `run` starts only a rescue that `check` judged, and judges everything again first.
+- Nothing on the source is written (Windows may update a file's last-access time), and no output
+  of any command may land on the source's disk.
+- The copy may go to the Windows volume, a cloud-synced folder or a mapped network share, each
+  with a warning, but never to a disk Windows proves is the source's.
+- `check` walks the whole source once, which is real wear on a weak disk: check a source once, and
+  bound it with `--max`.
+- No answer names a file inside the source, and disk and volume serial numbers appear only with
+  `--private`.
+- Some cases have not been run by hand yet (listed below, under "Not yet run by hand").
+
+### Administrator rights
+
+The rescue runs with VibeRescue's own engine, exactly as the window runs it, and the command line
+**never raises itself to administrator**: no UAC prompt, no helper. In a shell you already started
+as administrator it turns on that shell's backup privilege, the same step the window's helper takes
+after its one prompt, and then reads another user's profile like any other source
+(`backup_privilege` says so); that is the window's own risk, without a prompt of its own: an agent
+in an elevated shell reads any profile on any disk. Not elevated, another user's profile answers
+`needs_admin` (exit 0) and saves no pre-flight, and what this account cannot read inside a source
+is counted (`needs_admin`) and listed in the window's report.
+
+A job started from an elevated shell is saved as needing administrator rights, as the window saves
+one: the window asks for them at a resume, and the command line resumes it from an elevated shell.
+Because any program of your account can write VibeRescue's data folder, an elevated shell never
+takes a saved check or job file on its word alone: a check it made is bound in an
+administrators-only record (`HKLM\SOFTWARE\VibeRescue\CommandLine`, Administrators write, Users
+read) and used up by its run (`check_unbound` otherwise), and it resumes or ends only a job an
+elevated run of the command line recorded there, its source and job folder proved again
+(`no_record`, `changed`).
+
+### From check to run
+
+It only ever reads the source (no pre-read, no second pass of its own, no read-back of the source:
+each copy is checked by reading the destination back). `run` takes only a check id: the source and
+the destination are walked again and compared with the check by identity (`changed` otherwise),
+and every refusal of `check` is judged again (the same disk, inside the source, VibeRescue's own
+folders, a source on a network drive, disks Windows cannot tell apart), with the free space
+measured again.
+
+### Where the copy may go
 
 As in the window, the destination may be on the Windows volume, in a cloud-synced folder (its sync
 client then uploads the customer's files and sign-ins) or on a network share, through the drive
@@ -109,70 +145,104 @@ the run); a share this PC serves itself (its volume serial is one of this PC's, 
 its server as this PC) is judged as the local volume it serves, so the source's own disk through a
 share is still the same disk, and a share whose place cannot be told is refused (`dest_unknown`).
 A destination on a mapped share is refused when it is one of VibeRescue's own folders reached
-through the share, also by its short name or another spelling (`own_folder`). Disks Windows cannot tell apart (USB bridges,
-virtual disks, Storage Spaces) take `check --disks-differ`, your statement that they differ, kept
-with that check and its job as the window keeps a Start anyway; a resume asks again only where the
-window asks (`unproven`, `other_serial`), answered by `resume --disks-differ`. A disk Windows proves
-is the source's is always refused. The job folder is made inside the destination by its handle and held for
-the whole run (it, and every folder above it, cannot be renamed or swapped meanwhile); every file
-is written under its part name and renamed into place, never over another file, and nothing is ever
-made through a link. The job's record is the window's (`rescue-<id>.json`, `.files`, `.log`), so
-the window shows and resumes a command-line job and the reverse; its file list and log go when the
-job ends. One rescue runs at a time, and a check and a rescue of the same disk never run together.
-`--report` writes the window's customer report at the end, never over a file; the names of the
-files not copied go in only with `--private`. Source files are opened for reading only, by
-handle from the source's root held open, one name at a time and never through a link, each proved
-to be the file the walk listed before a byte is read: on NTFS by its file id (its size and time
-are then the open file's own, which a dirty shutdown can leave newer than the folder's listing),
-on any other file system (FAT32, exFAT, ReFS and the rest) by the size and last write the walk
-listed. A folder swapped for a link meanwhile, or another file in its place, is not copied (listed
-with its code). Windows may update a source file's last-access time; nothing else on the source is
-written, and no output (`--out`, `--report`, a background run's file) of any command may land
-anywhere on the disk of the source or of any unfinished job's source (`inside_source`,
-`same_disk`). The job's record files and its job file are written by handle, never through a link
-(a final record that cannot be written answers `failed`, `records`, never finished); a finished
-job leaves none behind. A resumed job skips a file it placed only when the destination still holds
-that very file (its identity, size and time); a command-line job whose record of placed files is
-missing is refused (`records`); files the window placed are trusted on their size, as the window
-trusts them, and the summary says how many.
+through the share, also by its short name or another spelling (`own_folder`).
 
-`end`, `forget` and `delete-job` are the window's Stop, Forget it and Delete: `end` proves the job
+Disks Windows cannot tell apart (USB bridges, virtual disks, Storage Spaces) take
+`check --disks-differ`, your statement that they differ, kept with that check and its job as the
+window keeps a Start anyway; a resume asks again only where the window asks (`unproven`,
+`other_serial`), answered by `resume --disks-differ`. A disk Windows proves is the source's is
+always refused.
+
+### How it copies
+
+The job folder is made inside the destination by its handle and held for the whole run (it, and
+every folder above it, cannot be renamed or swapped meanwhile); every file is written under its
+part name and renamed into place, never over another file, and nothing is ever made through a
+link. The job's record is the window's (`rescue-<id>.json`, `.files`, `.log`), so the window shows
+and resumes a command-line job and the reverse; its file list and log go when the job ends. One
+rescue runs at a time, and a check and a rescue of the same disk never run together. `--report`
+writes the window's customer report at the end, never over a file; the names of the files not
+copied go in only with `--private`.
+
+Source files are opened for reading only, by handle from the source's root held open, one name at
+a time and never through a link, each proved to be the file the walk listed before a byte is read:
+on NTFS by its file id (its size and time are then the open file's own, which a dirty shutdown can
+leave newer than the folder's listing), on any other file system (FAT32, exFAT, ReFS and the rest)
+by the size and last write the walk listed. A folder swapped for a link meanwhile, or another file
+in its place, is not copied (listed with its code). Windows may update a source file's last-access
+time; nothing else on the source is written, and no output (`--out`, `--report`, a background
+run's file) of any command may land anywhere on the disk of the source or of any unfinished job's
+source (`inside_source`, `same_disk`).
+
+The job's record files and its job file are written by handle, never through a link (a final
+record that cannot be written answers `failed`, `records`, never finished); a finished job leaves
+none behind. A resumed job skips a file it placed only when the destination still holds that very
+file (its identity, size and time); a command-line job whose record of placed files is missing is
+refused (`records`); files the window placed are trusted on their size, as the window trusts them,
+and the summary says how many.
+
+### Running in the background
+
+A background run (`start run` or `start resume`) leaves the terminal's job when the job allows it,
+so it keeps running after the terminal closes. `stop <run>` ends it, and the job stays resumable.
+With `--out <file> --overwrite`, the old file is gone once the run starts.
+
+### Ending, forgetting and deleting a job
+
+`end`, `forget` and `delete-job` are the window's Stop, Forget it and Delete. `end` proves the job
 again as a resume does and stops it at once, so the engine itself deletes the unfinished parts its
 record names (never another job's) and saves the job stopped; `forget` saves it stopped and deletes
 its file list and log without touching any disk; `delete-job` deletes a job's file and any records
 left, under the job's lock (a window or a run holding it answers `busy`; a record file it cannot
 delete is said, `records_left`).
 
+### What it contacts
+
 It contacts no other machine but a destination share you gave it (and one a window job was started
-on): a source on a network drive or share is refused before anything opens it. The source may be
-a failing disk, so `check`
-reads it patiently, but it does walk the whole source, as the rescue's first walk does: each
-folder in it reached from the source's root one name at a time and listed once. On a weak disk that is real wear and time (a whole volume's
-folders, or the hundreds of thousands of a busy profile), so check a source once, not in a loop,
-and bound it with `--max`. One check per disk at a time (a second one is `busy`), folders only (no
-file is opened, cloud placeholders are never opened or listed), each with the window's own time
-limit, and the whole check stops at `--max` with what it found (`partial`, exit 1); a read Windows
-itself hangs on cannot be ended, so the answer is printed but the process may not exit until
-Windows lets go. Links are never followed, with one exception: a profile's own Desktop,
-Documents, Downloads, Pictures, Music, Videos, Favorites, Contacts, Links, Saved Games, Searches or
-3D Objects that is a link to another folder of the same physical disk, unless that folder is a
-volume's root, the source itself, inside it or holding it (a link the window's rescue would follow
-and this does not is counted in `profile_links_not_followed`). The source's and the destination's paths are walked from the
-drive's root and opened only by the names found there (a name two folders answer to without case
-is refused, `ambiguous_name`). To hold its lock a check makes VibeRescue's own data folder when the
-window never ran on that PC, and only that folder. Profile names are given
-(they are how a source is chosen); the name of a file inside a source never is, only counts and
-sizes. Disk and volume serial numbers only with `--private` (`withheld` says what was left out).
-The window's saved jobs are read read-only: a job's lock is never opened (`in_use` says
-`unknown` while its lock file is there), and a damaged job file is reported, never repaired. The
-command line's own leftover record files (an ended job's, or a killed run's before its job file was
-written, whose lock nobody holds) are deleted by the next command.
+on): a source on a network drive or share is refused before anything opens it.
 
-Still to be run by hand before a release: one run each from a FAT32 and an exFAT stick; a disk
-after a dirty shutdown; ReFS; another user's profile from an elevated shell; a rescue onto a
-mapped NAS share and its resume.
+### What check reads
 
-A real run (paths shortened):
+The source may be a failing disk, so `check` reads it patiently, but it does walk the whole source,
+as the rescue's first walk does: each folder in it reached from the source's root one name at a
+time and listed once. On a weak disk that is real wear and time (a whole volume's folders, or the
+hundreds of thousands of a busy profile), so check a source once, not in a loop, and bound it with
+`--max`. One check per disk at a time (a second one is `busy`), folders only (no file is opened,
+cloud placeholders are never opened or listed), each with the window's own time limit, and the
+whole check stops at `--max` with what it found (`partial`, exit 1); a read Windows itself hangs on
+cannot be ended, so the answer is printed but the process may not exit until Windows lets go.
+
+Links are never followed, with one exception: a profile's own Desktop, Documents, Downloads,
+Pictures, Music, Videos, Favorites, Contacts, Links, Saved Games, Searches or 3D Objects that is a
+link to another folder of the same physical disk, unless that folder is a volume's root, the source
+itself, inside it or holding it (a link the window's rescue would follow and this does not is
+counted in `profile_links_not_followed`). The source's and the destination's paths are walked from
+the drive's root and opened only by the names found there (a name two folders answer to without
+case is refused, `ambiguous_name`). To hold its lock a check makes VibeRescue's own data folder
+when the window never ran on that PC, and only that folder.
+
+### What it says and what it leaves
+
+Profile names are given (they are how a source is chosen); the name of a file inside a source never
+is, only counts and sizes. Disk and volume serial numbers only with `--private` (`withheld` says
+what was left out). The window's saved jobs are read read-only: a job's lock is never opened
+(`in_use` says `unknown` while its lock file is there), and a damaged job file is reported, never
+repaired. The command line's own leftover record files (an ended job's, or a killed run's before
+its job file was written, whose lock nobody holds) are deleted by the next command.
+
+### Not yet run by hand
+
+These cases have not been run by hand yet:
+
+- a run from a FAT32 stick, and one from an exFAT stick
+- a disk after a dirty shutdown
+- a run on ReFS
+- another user's profile from an elevated shell
+- a rescue onto a mapped NAS share, and its resume
+
+### A real run
+
+Paths shortened:
 
 ```text
 > VibeRescue-cli.exe check C:\...\disk\src --to C:\...\disk\dest
@@ -234,17 +304,21 @@ A real run (paths shortened):
 
 Get the installer from [Releases](https://github.com/tedkj/viberescue/releases) or from
 [getvibeware.com](https://getvibeware.com). It installs for your user only, without admin rights.
-The installer and the app are code signed by "Open Source Developer Ted Kenneth Johansen" (the
-certificate's name): right-click the file, Properties › Digital Signatures. Compare the
-installer's SHA-256 with the one on the release page:
+The installer, VibeRescue.exe, VibeRescue-cli.exe and the uninstaller are code signed by "Open
+Source Developer Ted Kenneth Johansen" (the certificate's name): right-click the file, Properties ›
+Digital Signatures. Compare the installer's SHA-256 with the one on the release page:
 
 ```powershell
 Get-FileHash .\VibeRescue_0.2.2-preview_x64-setup.exe
 ```
 
+Builds are not reproducible yet. The hash and the signature show that your download is the
+published file. They do not show that it was built from this source.
+
 ## Building from source
 
-You need a current stable Rust toolchain on Windows (the MSVC target).
+You need Rust on Windows (the MSVC target). `rust-toolchain.toml` pins version 1.99.1, and
+rustup picks it up by itself.
 
 ```sh
 cargo build --release --locked
@@ -252,6 +326,13 @@ cargo build --release --locked
 
 The app is then at `target\release\viberescue.exe`, its command line at
 `target\release\viberescue-cli.exe`.
+
+The test suites are kept out of this repository. Comments in the code that name a file under
+`tests/` refer to them. Short codes in comments, such as RAB-3, and mentions of SPEC or DECISIONS
+point to the author's own notes, which are not published. `cli_guard.rs`, `cli_core.rs` and
+`cli_runs.rs` are the same files in every VibeWare app that has them, byte for byte. Not every
+app uses every part of them. `cargo audit` reports 0 vulnerabilities and a handful of
+"unmaintained" notices for crates the UI toolkit (Slint) pulls in.
 
 ### Building the installer
 

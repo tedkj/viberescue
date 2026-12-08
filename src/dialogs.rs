@@ -53,7 +53,11 @@ const FOS_PICKFOLDERS: u32 = 0x20;
 const FOS_FORCEFILESYSTEM: u32 = 0x40;
 const FOS_PATHMUSTEXIST: u32 = 0x800;
 
+/// The vtable of a COM interface. The caller passes a live interface pointer of the type `T`
+/// describes, and uses the table only while it still holds that interface.
 unsafe fn vtbl<T>(p: Raw) -> &'static T {
+    // SAFETY: a COM interface pointer points at its vtable pointer as the first field, and `T`
+    // is `repr(C)` in the interface's method order (the caller's promise above).
     unsafe { &**(p as *mut *const T) }
 }
 
