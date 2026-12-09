@@ -569,13 +569,17 @@ impl Real {
         decide_link(print, subst, &self.root_final, profile_folder, self.opener.follows(), self.letters(), &drive_volume, &|g| crate::identity::disks_of(g))
     }
 
-    /// The link at `rel` read as itself: by its path (the helper's source), or (`direct`) its
-    /// folder reached by `folder_at` and the link opened relative to it.
+    /// The link at `rel` read as itself: opened through the opener (the helper's source), or
+    /// (`direct`) its folder reached by `folder_at` and the link opened relative to it.
     fn link_data(&self, rel: &[u16], limit: Duration, g: &Guard) -> Result<LinkData, Fail> {
         if !self.direct {
-            let path = win::join(&self.root, rel);
+            // Through the opener, never by this process's own path: the source is read through
+            // the helper because this account may not read it, and Windows refuses this process
+            // even a folder's attributes there. The opener opens a reparse point as itself
+            // (`open_flags`), so what a link points at is never opened.
+            let h = self.opener.open(rel, true, false, limit, g)?;
             g.begin(limit, true);
-            let r = read_link(&path);
+            let r = read_link_handle(&h);
             let _ = self.letters();
             let cancelled = g.was_cancelled();
             g.end();
@@ -905,6 +909,13 @@ pub struct Link {
     pub follow: bool,
 }
 
+impl Link {
+    /// Nothing could be read of it: not where it points, not even whether it is a link at all.
+    pub fn unread(&self) -> bool {
+        self.target.is_empty() && !self.inside && !self.follow
+    }
+}
+
 /// What a reparse point's data says: (tag, print name, substitute name).
 pub fn parse_reparse(b: &[u8]) -> Option<(u32, Vec<u16>, Vec<u16>)> {
     const MOUNT_POINT: u32 = 0xA000_0003;
@@ -1088,17 +1099,8 @@ enum LinkData {
     Link(Vec<u16>, Vec<u16>),
 }
 
-/// The reparse data of the link at `path`: the link itself is opened (attributes only,
-/// `FILE_FLAG_OPEN_REPARSE_POINT`, synchronous so the watchdog can cancel it) and asked with
-/// `FSCTL_GET_REPARSE_POINT`; what it points at is never opened.
-fn read_link(path: &[u16]) -> LinkData {
-    let p = win::z(path);
-    // SAFETY: a NUL-terminated path; attributes only, the link itself, sharing everything.
-    let Some(h) = Handle::valid(unsafe { CreateFileW(p.as_ptr(), FILE_READ_ATTRIBUTES, SHARE_ALL, std::ptr::null(), OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, std::ptr::null_mut()) }) else { return LinkData::Unreadable };
-    read_link_handle(&h)
-}
-
-/// The reparse data of a link opened as itself (`FSCTL_GET_REPARSE_POINT` on its handle).
+/// The reparse data of a link opened as itself (`FSCTL_GET_REPARSE_POINT` on its handle); what
+/// it points at is never opened.
 fn read_link_handle(h: &Handle) -> LinkData {
     use windows_sys::Win32::System::IO::DeviceIoControl;
     use windows_sys::Win32::System::Ioctl::FSCTL_GET_REPARSE_POINT;

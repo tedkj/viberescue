@@ -80,10 +80,14 @@ pub fn profile_folder(l: &Layout, rel: &[u16]) -> bool {
     !rel.is_empty() && l.profiles.iter().any(|p| win::parent(rel) == p.as_slice())
 }
 
-/// A folder's listing; a profile folder that is a followed link is listed at its target.
+/// A folder's listing; a profile folder that is a followed link is listed at its target. One
+/// that could not be judged (nothing of it could be read) is listed as the folder it was found
+/// as, never taken for an empty one: the listing opens it as itself, so a link is not passed
+/// through, and what cannot be listed is an item with its reason.
 fn list_dir(src: &dyn Source, l: &Layout, dir: &[u16], limit: Duration, g: &Guard) -> Result<Vec<Entry>, Fail> {
     if profile_folder(l, dir)
         && let Some(k) = src.link(dir, true, limit, g)
+        && !k.unread()
     {
         return if k.follow { src.list_link(dir, limit, g) } else { Ok(Vec::new()) };
     }
