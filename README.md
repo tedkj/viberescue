@@ -11,8 +11,9 @@ check it against what it read from the source. Pause it, unplug things, even let
 rescue picks up where it was. It ends with a report, one HTML page you can print or hand to the
 disk's owner, of what was not copied and why.
 
-**Nothing is ever written to the dying disk.** No deletes, no renames, no changed dates, no temp
-files, no write access asked for on anything it reads.
+**Nothing is ever written to the dying disk.** No deletes, no renames, no dates set, no temp
+files, no write access asked for on anything it reads. (Windows itself may update a file's
+last-access time when it is read.)
 
 It is written in Rust with a native Slint interface, with no browser engine inside.
 
@@ -52,7 +53,8 @@ values (VibeCheckup does that).
 ## What it connects to
 
 Nothing, except getvibeware.com when you press About's "Check this install" (and the network
-share, if you pick one as the destination). No accounts, no tracking. The command line connects
+share, if you pick one as the destination: its server's name is also looked up, to tell whether
+the share is on this PC). No accounts, no tracking. The command line connects
 to nothing but a destination on a mapped network drive you give it (or put its `--out` file on).
 
 "Check this install" fetches the signed release list. The signature part of the check stays
