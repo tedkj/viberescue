@@ -86,6 +86,10 @@ windows-sys = { version = "0.101", features = [
     # The command line's step walk compares names as Windows does (CompareStringOrdinal,
     # case-blind with the system's own table: src/companion.rs `same_name`).
     "Win32_Globalization",
+    # This app's own code uses these too (src/source.rs, src/companion_run.rs); the vibeware-cli library lists its
+    # own, and the build merges the two lists.
+    "Wdk_Foundation",
+    "Wdk_Storage_FileSystem",
 ] }
 
 [build-dependencies]
