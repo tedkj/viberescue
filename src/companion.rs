@@ -555,6 +555,26 @@ pub struct Folders {
     pub own: Vec<PathBuf>,
     /// Where the window keeps its jobs (and where `check` keeps its locks).
     pub state: PathBuf,
+    /// A portable copy's exe folder (the jobs are beside it): its `VibeRescue-data` is made right
+    /// before the first write.
+    pub portable: Option<PathBuf>,
+}
+
+impl Folders {
+    /// Right before the first write into a portable copy's folders: `VibeRescue-data` made, the
+    /// one folder above the data folders that the shared library does not make. A failure to make
+    /// it is left to the write that follows, which refuses in its own words (a write-protected
+    /// stick). A link at that name is refused here: the library would go through it.
+    #[allow(clippy::result_large_err)] // core's Failure, handed straight on
+    pub fn make_data_root(&self) -> Result<(), Failure> {
+        if let Some(dir) = &self.portable {
+            let _ = crate::portable::make_data_root(dir);
+            if crate::portable::data_root_is_link(dir) {
+                return Err(Failure::refused("VibeRescue-data beside the exe leads elsewhere through a link, which the command line never follows, so nothing was done.", "link"));
+            }
+        }
+        Ok(())
+    }
 }
 
 /// What the commands read from the outside world.
@@ -700,15 +720,17 @@ pub fn folders() -> Folders {
     }
     let mut own = vec![p.config.clone(), p.local_data.clone()];
     let mut state = p.local_data;
+    let mut portable = None;
     let exe = std::env::current_exe().unwrap_or_default();
     if let Some(dir) = exe.parent().filter(|d| !d.as_os_str().is_empty()) {
         let q = crate::portable::paths(dir);
         if !dev && (crate::portable::has_marker(dir) || crate::portable::on_removable(&exe)) {
             state = q.local_data.clone();
+            portable = Some(dir.to_path_buf());
         }
         own.extend([q.config, q.local_data]);
     }
-    Folders { own, state }
+    Folders { own, state, portable }
 }
 
 /// `f` on a thread of its own, waited for at most `wait`; None past it (the thread is left to end
@@ -2404,6 +2426,9 @@ fn lock_run(m: &std::sync::Mutex<RunNow>) -> std::sync::MutexGuard<'_, RunNow> {
 fn start_cmd(l: &Line, call: &Call, s: &Services) -> Outcome<J> {
     let Line::Rescue { id, check, .. } = l else { return Outcome::fail(Failure::new("internal", INTERNAL)) };
     let command = if *check { "run" } else { "resume" };
+    if let Err(f) = s.folders.make_data_root() {
+        return Outcome::fail(f);
+    }
     let cfg = runs_config(&s.folders.state, s.elevated);
     let host = RunHost { s, call };
     let place = call.file("--out").map(|f| f.path.as_path().to_path_buf());
@@ -3197,6 +3222,9 @@ fn gather_on(disk: &Disk, folders: &Folders, protected: &Protected, src: &Checke
         g.end();
         r
     };
+    if let Err(f) = folders.make_data_root() {
+        return stop(f);
+    }
     let _lock = match take_locks(&folders.state, &lock_names(disks.as_deref(), &source_vol.guid)) {
         Ok(l) => l,
         Err(f) => return stop(f),

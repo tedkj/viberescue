@@ -1598,6 +1598,7 @@ fn judge_source(s: &Services, src: &Checked, g: &Arc<Guard>) -> Result<(SourceNo
         g.end();
         r
     };
+    s.folders.make_data_root()?;
     let lock = comp::take_locks(&s.folders.state, &comp::lock_names(disks.as_deref(), &vol.guid))?;
     let list = |p: &[u16]| (disk.list)(p, disk.list_limit, g);
     let units = comp::units(src);
