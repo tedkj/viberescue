@@ -721,7 +721,9 @@ pub fn folders() -> Folders {
     let mut own = vec![p.config.clone(), p.local_data.clone()];
     let mut state = p.local_data;
     let mut portable = None;
-    let exe = std::env::current_exe().unwrap_or_default();
+    // The exe's final path, as the window decides from it (a junction or a subst drive to its
+    // folder resolved).
+    let exe = crate::portable::final_path(&std::env::current_exe().unwrap_or_default());
     if let Some(dir) = exe.parent().filter(|d| !d.as_os_str().is_empty()) {
         let q = crate::portable::paths(dir);
         if !dev && (crate::portable::has_marker(dir) || crate::portable::on_removable(&exe)) {
