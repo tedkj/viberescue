@@ -1,4 +1,4 @@
-//! The "not copied" report (SPEC section 9): one self-contained HTML page (inline CSS, no script,
+//! The "not copied" report: one self-contained HTML page (inline CSS, no script,
 //! nothing loaded from anywhere, `@media print` for A4, readable in greyscale), in English. It
 //! reads everything: no cap on any list. Names are cleaned of control, bidi and invisible
 //! characters and HTML-escaped; every word comes from `report_text`.
@@ -56,7 +56,7 @@ pub struct Facts {
     pub partly: u64,
     pub online: u64,
     pub tiers: Vec<TierCount>,
-    /// FS5: per tier, the folders that could not be read (not listed, access denied, in
+    /// Per tier, the folders that could not be read (not listed, access denied, in
     /// OneDrive only, still left for pass 2): what is in them is unknown, so that tier is never
     /// "all saved".
     pub folders_unread: std::collections::BTreeMap<u8, u64>,
@@ -67,7 +67,7 @@ pub struct Facts {
     pub minutes: Vec<Minute>,
     pub totals: (u64, u64, u64, u64),
     pub last_access: Option<u32>,
-    /// The note before Start said program settings go too (RIN3-6).
+    /// The note before Start said program settings go too.
     pub settings: bool,
 }
 
@@ -79,7 +79,7 @@ pub fn facts(m: &Model, meta: &Meta, running: bool) -> Facts {
     let mut folders_unread = std::collections::BTreeMap::new();
     for (it, o) in m.items.iter().zip(&m.out) {
         let folder = !it.kind.is_file();
-        // FS5: a folder whose listing never came (whatever the reason, and while it waits for
+        // A folder whose listing never came (whatever the reason, and while it waits for
         // pass 2): its files were never counted. Caches are skipped on purpose; links are said
         // on their own.
         if folder && !matches!(it.kind, Kind::Cache | Kind::Link) && !matches!(o, Some(Outcome::Listed) | Some(Outcome::Done { .. })) {
@@ -331,7 +331,7 @@ pub fn html(f: &Facts) -> String {
 
     // In plain words.
     h.push_str(&format!("<h2>{}</h2>\n", esc(rt::IN_PLAIN)));
-    // FS5: a folder that could not be read is never hidden behind "all saved" or a bare 100%.
+    // A folder that could not be read is never hidden behind "all saved" or a bare 100%.
     let unread: u64 = f.folders_unread.values().sum();
     let mut lead = if f.files == 0 && unread > 0 {
         rt::NO_FILES_FOUND.to_string()
@@ -371,8 +371,8 @@ pub fn html(f: &Facts) -> String {
         h.push_str(&format!("<li>{}</li>\n", esc(&line)));
     }
     h.push_str("</ul>\n");
-    // SEC-Rescue-2: program settings carry the saved passwords; the copy holds them now. The
-    // same fact as the note before Start (RIN3-6): a folder that is a profile copies them too.
+    // Program settings carry the saved passwords; the copy holds them now. The
+    // same fact as the note before Start: a folder that is a profile copies them too.
     if (f.settings && f.done > 0) || f.tiers.iter().any(|t| t.tier == 4 && t.done > 0) {
         h.push_str(&format!("<p>{}</p>\n", esc(rt::CREDENTIALS)));
     }

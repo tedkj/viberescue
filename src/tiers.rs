@@ -1,4 +1,4 @@
-//! What matters first (SPEC section 2), as a pure function of a path: which tier a file or folder
+//! What matters first, as a pure function of a path: which tier a file or folder
 //! belongs to, given the source's layout (a plain folder, a profile, or a volume or folder that
 //! holds `Users\<name>` profiles).
 //!
@@ -110,7 +110,7 @@ fn eq_units(a: &[u16], b: &[u16]) -> bool {
 
 const TIER1: [&str; 3] = ["Desktop", "Documents", "Pictures"];
 const ONEDRIVE1: [&str; 6] = ["Desktop", "Skrivebord", "Documents", "Dokumenter", "Pictures", "Bilder"];
-/// Folders named so are caches wherever they are in AppData (SPEC section 2, hardcoded).
+/// Folders named so are caches wherever they are in AppData (hardcoded).
 pub const CACHES: [&str; 9] = ["Cache", "Code Cache", "GPUCache", "ShaderCache", "GrShaderCache", "DawnCache", "INetCache", "CrashDumps", "D3DSCache"];
 /// A volume's folders that are never copied.
 pub const SYSTEM_FOLDERS: [&str; 8] = ["Windows", "Program Files", "Program Files (x86)", "$Recycle.Bin", "System Volume Information", "Recovery", "$WinREAgent", "Users"];

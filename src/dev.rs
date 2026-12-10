@@ -18,7 +18,7 @@ use std::time::Duration;
 
 /// `--dev-disks <out> <path>…`: what the identity checks see of each path's disks (the raw
 /// extents, each disk's bus, a virtual disk's host volumes, the resolved disks) and the pair's
-/// verdict of the first path against each other one (RESCUE-8, checked in Windows Sandbox on
+/// verdict of the first path against each other one (checked in Windows Sandbox on
 /// throwaway VHDs, elevated and not).
 pub fn disks(args: &[String]) -> i32 {
     let [_, out, paths @ ..] = args else { return 2 };

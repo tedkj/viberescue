@@ -9,7 +9,7 @@
 //! Reading stops at the first line that is torn (no newline: a crash mid-write) or not in shape,
 //! and the chunks must follow each other from offset 0.
 //!
-//! The first line says which version of the source file the part holds (FEC1): its size and
+//! The first line says which version of the source file the part holds: its size and
 //! last-write time as read at the open its first bytes came from, `src <size hex> <mtime hex>\n`.
 //! A part is continued only from an open that reads the same; a sidecar without the line (one
 //! written before it existed) still reads, but its part is started over.

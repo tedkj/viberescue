@@ -127,7 +127,7 @@ pub const CHECK_CAP: u64 = 64 * 1024;
 pub const CHECK_TTL_MS: u64 = 24 * 3600 * 1000;
 /// Pre-flights and their marks are pruned this long after they were made.
 const CHECK_KEEP: Duration = Duration::from_secs(30 * 86_400);
-/// A foreground run's time limit by default and at most; a background one may run a day (F25).
+/// A foreground run's time limit by default and at most; a background one may run a day.
 pub const FOREGROUND_DEFAULT: &str = "110s";
 pub const FOREGROUND_MAX_MS: u64 = 3_600_000;
 pub const BACKGROUND_MAX: Duration = Duration::from_secs(86_400);
@@ -246,7 +246,7 @@ fn kind_of_word(w: &str) -> Option<SourceKind> {
 pub fn save_check(state_dir: &Path, mut f: CheckFile) -> Result<(String, String), &'static str> {
     let folder = guard::own_folder(state_dir, &[CHECKS], true).map_err(|r| r.word())?;
     // A check whose mark names a job that still has its job file is kept however old: it is the
-    // record that this command line started the job (R-4: its placed record must then be there).
+    // record that this command line started the job (its placed record must then be there).
     let jobs = guard::own_folder(state_dir, &[], false).ok();
     let keep: HashSet<String> = list_checks(state_dir, usize::MAX)
         .map(|(l, _, _)| l)
@@ -419,7 +419,7 @@ pub(crate) fn attrs_of(h: &win::Handle) -> Option<(u32, u32)> {
 /// `attrs_of` with the tag question given. FAT and exFAT do not know `FileAttributeTagInfo`
 /// (ERROR_INVALID_PARAMETER, or "not supported"): there the attributes come from the handle's basic
 /// information (`win::handle_basics`) with no tag (those file systems keep no reparse points), and
-/// only attributes that still carry the reparse bit answer None (window round 1, review r2).
+/// only attributes that still carry the reparse bit answer None.
 pub(crate) fn attrs_with(h: &win::Handle, tag: TagQuery) -> Option<(u32, u32)> {
     match tag(h.0) {
         Ok(x) => Some(x),
@@ -500,7 +500,7 @@ struct Inner {
     lost: AtomicBool,
     /// Calls refused: a name outside the job, a link met, a part neither made nor listed.
     refused: AtomicU64,
-    /// `rescue-<id>.placed`: each file put in place, with its identity (RESCUEW-N-4).
+    /// `rescue-<id>.placed`: each file put in place, with its identity.
     placed: Mutex<Option<std::fs::File>>,
     fs: String,
     sector: u32,
@@ -1039,7 +1039,7 @@ fn scan_temps(d: &HeldDest) -> (u64, u64, bool) {
     (listed, unlisted, false)
 }
 
-/// How the destination answers for a file the record says is done (RESCUEW-N-4).
+/// How the destination answers for a file the record says is done.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum DoneProof {
     /// The very file this command line placed (identity, size and time as it recorded them), or,
@@ -1077,7 +1077,7 @@ fn holds_done(d: &HeldDest, rel: &[u16], size: u64, placed: &HashMap<String, Pla
     }
 }
 
-// ---------- what this command line placed (RESCUEW-N-4) ----------
+// ---------- what this command line placed ----------
 
 /// A file this command line put in place: its identity, size and last write right after.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1123,7 +1123,7 @@ fn read_placed(bytes: &[u8]) -> HashMap<String, Placed> {
     out
 }
 
-// ---------- the job's record files, by handle (RESCUEW-N-2) ----------
+// ---------- the job's record files, by handle ----------
 
 /// A handle made into a `File` that owns it.
 fn into_file(h: win::Handle) -> std::fs::File {
@@ -1197,7 +1197,7 @@ fn forget_by_handle(dir: &win::Handle, id: &str, known: &[(String, win::Ident)])
     }
 }
 
-// ---------- the source as the run reads it (RESCUEW-N-1) ----------
+// ---------- the source as the run reads it ----------
 
 /// A link's print name and substitute name.
 type LinkNames = (Vec<u16>, Vec<u16>);
@@ -1230,7 +1230,7 @@ pub struct HeldSource {
     /// The file id each listed entry had, by the hash of its relative path.
     walked: Mutex<HashMap<u64, u64>>,
     /// The source volume is NTFS (asked once of the held root): the one file system whose listing
-    /// ids are the handles' ids and whose open handle is the truth for size and time (R-2).
+    /// ids are the handles' ids and whose open handle is the truth for size and time.
     ntfs: bool,
     followed: Mutex<HashMap<Vec<u16>, Arc<win::Handle>>>,
     profiles_seen: AtomicBool,
@@ -1458,7 +1458,7 @@ impl Source for HeldSource {
             let plain = attrs_of(&h).is_some_and(|(a, _)| a & REPARSE == 0 && a & DIRECTORY != 0);
             let fin = win::final_path(&h, true);
             let same_volume = fin.as_ref().and_then(|f| identity::guid_prefix(f)).is_some_and(|v| identity::guid_prefix(&o).is_some_and(|t| up(&t) == up(&v)));
-            // Judged by where it REALLY leads too (review r3): a chained junction or an 8.3
+            // Judged by where it REALLY leads too: a chained junction or an 8.3
             // spelling of a folder that holds the source, or of one inside it, is not followed.
             let overlaps = fin.as_ref().is_none_or(|f| identity::inside(&self.root_path, f) || identity::inside(f, &self.root_path));
             (plain && same_volume && !overlaps).then_some(h)
@@ -1547,7 +1547,7 @@ fn checked_units(units: &[u16]) -> Option<Checked> {
     guard::check_path(&PathBuf::from(OsString::from_wide(units)), Path::new(""), &Strict).ok()
 }
 
-/// The one server a job the window saved on a share may lead to (F13: a place the person saved),
+/// The one server a job the window saved on a share may lead to (a place the person saved),
 /// for the path rule; no session table is asked.
 struct SavedShare(String);
 
@@ -1562,7 +1562,7 @@ impl guard::Places for SavedShare {
 
 /// A job's destination root as a checked path: a drive path as any other, or a share path
 /// (`\\?\UNC\server\share\...`, the window saves a share the person picked so) by the path rule
-/// with exactly that one server known: the job's own saved place (F13), never a server from
+/// with exactly that one server known: the job's own saved place, never a server from
 /// anywhere else; device and server forms stay refused by the rule.
 fn dest_root(units: &[u16]) -> Option<Checked> {
     use std::os::windows::ffi::OsStringExt;
@@ -1857,7 +1857,7 @@ pub enum End {
     Denied,
     /// The engine could not read the source, or another window has the job.
     Failed,
-    /// The copy ended but the job's final record could not be written (RESCUEW R-3): never
+    /// The copy ended but the job's final record could not be written: never
     /// "finished" on record.
     NotSaved,
 }
@@ -1911,7 +1911,7 @@ struct Job {
     state: guard::OwnFolder,
     lock: Arc<state::JobLock>,
     replay: Option<state::Replay>,
-    /// The job's record files, opened by handle, for the engine (RESCUEW-N-2).
+    /// The job's record files, opened by handle, for the engine.
     records: Option<crate::engine::Records>,
     /// Files the record says are done that a resume skipped without copying them again.
     kept: u64,
@@ -2017,7 +2017,7 @@ fn drive(s: &Services, protected: &Protected, mut job: Job, want: &Want, hooks: 
     let mut n = now_of(&run.model.lock(), &id, &label);
     n.current = None;
     let mut end = end.unwrap_or(End::Failed);
-    // A finished job is finished only when its record says so (the final meta on disk, R-3).
+    // A finished job is finished only when its record says so (the final meta on disk).
     if end == End::Finished {
         let saved = job.state.read_capped(&format!("rescue-{id}.json"), state::META_CAP).ok().and_then(|b| serde_json::from_slice::<Meta>(&b).ok()).is_some_and(|m| m.id == id && m.status == Status::Finished);
         if !saved {
@@ -2241,7 +2241,7 @@ fn ready_run(s: &Services, protected: &Protected, check_id: &str, want: &Want) -
         Ok(Mark::None) => {}
         Ok(Mark::Started(job)) => return Err(refused("That check started a rescue already; a check starts one rescue only (resume carries that job on).", "used").with_value(OsStr::new(&job))),
         // A claim whose job never got its record and that nobody holds: armed again (proved now);
-        // the job folder it made, if it holds nothing but its marker, goes (RESCUEW-N-9).
+        // the job folder it made, if it holds nothing but its marker, goes.
         Ok(Mark::Claimed(job, folder)) => {
             if claim_alive(s, &job) {
                 return Err(refused("That check started a rescue already; a check starts one rescue only (resume carries that job on).", "used").with_value(OsStr::new(&job)));
@@ -2297,7 +2297,7 @@ fn ready_run(s: &Services, protected: &Protected, check_id: &str, want: &Want) -
     start_job(s, src_now, disk_lock, dest_now, checks, check_id, left_over)
 }
 
-/// The job record files nobody needs any more, deleted by the data folder's handle (R-1, R-5): a
+/// The job record files nobody needs any more, deleted by the data folder's handle: a
 /// `rescue-<id>.placed` whose job has no meta or has ended (the window finished or forgot it), and a
 /// `rescue-<id>.files` / `.log` / `.placed` with no meta at all (a run killed before its meta) whose
 /// lock nobody holds. Only these exact names, each a plain file with one name; anything else, a
@@ -2372,7 +2372,7 @@ fn start_job(s: &Services, src: SourceNow, disk_lock: comp::DiskLock, dest: Dest
     let lock = state_folder.lock(&format!("rescue-{id}.lock")).map_err(|e| Failure::new("io", "The job's lock could not be taken, so nothing was done.").with_state("lock_failed").with_detail(e.word().to_string()))?;
     let lock = Arc::new(state::JobLock::kept(lock));
     pause_point("locked");
-    // The record files made new by handle before anything else (RESCUEW-N-2): a name taken
+    // The record files made new by handle before anything else: a name taken
     // meanwhile refuses the run.
     let (files, files_id) = record_new(&state_folder, &format!("rescue-{id}.files"))?;
     let (log, log_id) = record_new(&state_folder, &format!("rescue-{id}.log"))?;
@@ -2470,7 +2470,7 @@ fn start_job(s: &Services, src: SourceNow, disk_lock: comp::DiskLock, dest: Dest
     Ok(Job { meta, kind: src.kind, source, dest: held, state: state_folder, lock, replay: None, records: Some(records), kept: 0, by_size: 0, mark: Some((checks, check_id.to_string())), _disk: disk_lock, resumed: None })
 }
 
-/// The engine's record files (RESCUEW-N-2): appended to by handle (cut back to the replay's ends
+/// The engine's record files: appended to by handle (cut back to the replay's ends
 /// for a resume), and deleted by handle at the job's end, each the very file by identity.
 #[allow(clippy::too_many_arguments)]
 fn records_of(state_folder: &guard::OwnFolder, state_dir: &Path, held: &HeldDest, id: &str, files: (std::fs::File, win::Ident), log: (std::fs::File, win::Ident), placed_id: win::Ident, ends: Option<(u64, u64)>) -> crate::engine::Records {
@@ -2488,7 +2488,7 @@ fn records_of(state_folder: &guard::OwnFolder, state_dir: &Path, held: &HeldDest
             let (held, id) = (held.clone(), id.clone());
             Box::new(move || {
                 // The placed record's own handle closed first (it shares reading only), so it
-                // goes with the rest: a finished job leaves no record file (R-1).
+                // goes with the rest: a finished job leaves no record file.
                 *held.0.placed.lock().unwrap_or_else(|e| e.into_inner()) = None;
                 if let Some(d) = dir {
                     forget_by_handle(&d, &id, &known);
@@ -2498,7 +2498,7 @@ fn records_of(state_folder: &guard::OwnFolder, state_dir: &Path, held: &HeldDest
         save_meta: {
             let (dir, name) = (state_dir.to_path_buf(), format!("rescue-{id}.json"));
             // The meta written whole by the held data folder's handle (a temporary of the guard's
-            // own random name, renamed into place by handle): never through a link (R-3).
+            // own random name, renamed into place by handle): never through a link.
             Box::new(move |m: &Meta| serde_json::to_vec_pretty(m).ok().is_some_and(|body| guard::own_folder(&dir, &[], false).is_ok_and(|f| f.write(&name, &body, true).is_ok())))
         },
     }
@@ -2614,7 +2614,7 @@ fn ready_resume(s: &Services, protected: &Protected, job_id: &str, skip_denied: 
         }
     }
     // Opened by handle as themselves: a plain file with ONE name each, or nothing is written
-    // (RESCUEW-N-2); a log not there is made new.
+    //; a log not there is made new.
     let (files_file, files, files_id) = record_open(&state_folder, &format!("rescue-{job_id}.files"), state::FILES_CAP)?.ok_or_else(|| refused("The job's records are missing; it cannot be resumed.", "records"))?;
     let (log_file, log, log_id) = match record_open(&state_folder, &format!("rescue-{job_id}.log"), state::LOG_CAP)? {
         Some(x) => x,
@@ -2626,7 +2626,7 @@ fn ready_resume(s: &Services, protected: &Protected, job_id: &str, skip_denied: 
     let (placed_file, placed_map, placed_id) = match record_open(&state_folder, &format!("rescue-{job_id}.placed"), 256 << 20)? {
         Some((f, b, i)) => (f, read_placed(&b), i),
         // A job this command line started keeps its placed record from its first run: missing,
-        // its done files cannot be proved (R-4).
+        // its done files cannot be proved.
         None if started_here(s, job_id) => return Err(refused("The job's record of the files it placed is missing; it cannot be resumed by the command line.", "records")),
         None => {
             let (f, i) = record_new(&state_folder, &format!("rescue-{job_id}.placed"))?;
@@ -2635,7 +2635,7 @@ fn ready_resume(s: &Services, protected: &Protected, job_id: &str, skip_denied: 
     };
     let mut replay = state::replay(&files, &log).map_err(|_| refused("The job's records are damaged; it cannot be resumed.", "records"))?;
     // A job that met another user's profile it may not read goes on only with --skip-denied said
-    // again (RESCUEW-N-8): told by its own record (a `Users\<name>` folder denied).
+    // again: told by its own record (a `Users\<name>` folder denied).
     let foreign = replay.items.iter().zip(&replay.outcomes).any(|(it, o)| {
         let parts: Vec<&[u16]> = it.rel.split(|&c| c == win::BACKSLASH).filter(|p| !p.is_empty()).collect();
         it.kind == ItemKind::Folder && parts.len() == 2 && crate::tiers::users_folder(&[parts[0].to_vec()]).is_some() && matches!(o, Some(ItemOutcome::Not { why: Why::Denied, .. }) | Some(ItemOutcome::Deferred { why: Why::Denied, .. }))
@@ -2734,7 +2734,7 @@ fn ready_resume(s: &Services, protected: &Protected, job_id: &str, skip_denied: 
     drop(dest_now);
     let (temps_listed, temps_unlisted, temps_cut) = scan_temps(&held);
     // Done is done only when the destination holds it as recorded (the very file this command
-    // line placed, RESCUEW-N-4): else it is copied again.
+    // line placed): else it is copied again.
     let (mut redone, mut kept, mut by_size) = (0u64, 0u64, 0u64);
     for (i, it) in replay.items.iter().enumerate() {
         let name: Option<Vec<u16>> = match &replay.outcomes[i] {
@@ -2776,7 +2776,7 @@ fn forget_record(s: &Services, job: &str) {
     }
 }
 
-/// Every elevated command's prune of the administrators-only record (RESCUEP-N-4): a check's
+/// Every elevated command's prune of the administrators-only record: a check's
 /// binding whose pre-flight is gone (or its id not a check's) or older than a check lives, and
 /// past `STORE_CAP` records the oldest first (a record that tells no time counts as oldest). A
 /// store that is not admin-only is left alone (nothing read from it is used either).

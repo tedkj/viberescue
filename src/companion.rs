@@ -1,7 +1,7 @@
 //! The command line, for scripts and AI agents: `VibeRescue-cli.exe <command> [arguments]`
 //! (contract 2, the same in every VibeWare app), a console program beside the window's exe
 //! (src/bin/viberescue-cli.rs hands over here). The window's own argument parser is `cli.rs`; this
-//! module is the companion's (family rule F5). Exactly one JSON document on stdout and an exit
+//! module is the companion's. Exactly one JSON document on stdout and an exit
 //! code; no window, dialog, elevation, release-list check or prefs write; the network only for
 //! a destination on a mapped drive.
 //!
@@ -48,12 +48,12 @@
 //! advice) when it is inside the source or holding it, inside VibeRescue's own folders, or on the
 //! source's disk (a share this PC serves is judged as the local volume it serves).
 //!
-//! Private data (F10): profile names are the point of `sources` and are shown; no name of a file or
+//! Private data: profile names are the point of `sources` and are shown; no name of a file or
 //! folder from inside a source is ever output (counts and sizes only); disk and volume serials only
 //! with `--private`. Outside text (volume labels, profile folder names, job labels) goes into
 //! values only, cleaned and capped; a summary holds counts and the caller's own arguments.
 //!
-//! The window's files are the window's (F16): `jobs` lists its state folder and reads each job's
+//! The window's files are the window's: `jobs` lists its state folder and reads each job's
 //! files through the guard's capped reader, never opens a job's lock (whether a window holds a job
 //! is told by the lock file's presence, or said to be unknown), and repairs or renames nothing.
 //! Every command but help, version and sources first deletes the job record files nobody needs
@@ -666,7 +666,7 @@ pub(crate) fn dev_any_disk(paths: &[&[u16]]) -> bool {
     false
 }
 
-/// No share is taken at all (F13, strict for a file app where a planted path gains nothing): no
+/// No share is taken at all (strict for a file app where a planted path gains nothing): no
 /// remembered places, and this logon session's connections are not even asked.
 pub struct Strict;
 
@@ -733,7 +733,7 @@ fn drive_type(letter: char) -> u32 {
 /// Whether this run reads with administrator rights: the shell the person started it in is
 /// already elevated and the token's backup privilege is now on (`Services::backup`, the window's
 /// helper's own step). Never asked of a token that is not clearly elevated; there is no route here
-/// to raise one (F6: no UAC prompt, no elevated copy of itself, no helper).
+/// to raise one (no UAC prompt, no elevated copy of itself, no helper).
 pub fn admin_reads(s: &Services) -> bool {
     s.elevated == Some(true) && (s.backup)().is_ok()
 }
@@ -1325,7 +1325,7 @@ fn itself_fs(path: &[u16]) -> Result<(Option<win::Ident>, String), u32> {
     let h = win::Handle::valid(unsafe { CreateFileW(p.as_ptr(), FILE_READ_ATTRIBUTES, crate::source::SHARE_ALL, std::ptr::null(), OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, std::ptr::null_mut()) }).ok_or_else(win::last_error)?;
     // FAT and exFAT do not answer the tag question (error 87): their basic attributes as the
     // window's reads take them (`attrs_with`), and a reparse bit there all the same is a link of
-    // no known kind (round 6: every source on a stick was "not answering" before).
+    // no known kind (every source on a stick was "not answering" before).
     let (attrs, tag) = match crate::companion_run::tag_info(h.0) {
         Ok(x) => x,
         Err(1 | 50 | 87) => match win::handle_basics(&h) {
@@ -1353,7 +1353,7 @@ fn itself_fs(path: &[u16]) -> Result<(Option<win::Ident>, String), u32> {
 /// `THROUGH_LINK`), and what the following open reached must be that same thing (its volume serial
 /// and file id), or it is refused the same way. A look this account is refused (access denied)
 /// tells nothing of what is there, a link included: it is refused (`NOT_LOOKABLE`, needs_admin)
-/// and the following open is never made (A-Rescue-1).
+/// and the following open is never made.
 fn unfollowed<T>(path: &[u16], open: impl FnOnce() -> Result<T, String>, ident: impl Fn(&T) -> win::Ident) -> Result<T, String> {
     use windows_sys::Win32::Foundation::{ERROR_ACCESS_DENIED, ERROR_STOPPED_ON_SYMLINK};
     let before = match itself(path) {
@@ -1601,7 +1601,7 @@ pub fn same_name(a: &[u16], b: &[u16]) -> bool {
 /// link, a cloud placeholder or a file on the way stops the walk. `path` is a checked verbatim
 /// drive path (`\\?\X:\...`); its root has no entry (a drive's root is no link). A part is the one
 /// entry that answers to its name by Windows' own case-blind compare (`same_name`); when several
-/// do (a decoy beside a link, RESCUE-N-1) the walk stops (`Ambiguous`). Any error but "not found"
+/// do (a decoy beside a link) the walk stops (`Ambiguous`). Any error but "not found"
 /// stops it too (`Denied`, `Timeout`, `Other`): a step that cannot be told is never taken as fine.
 /// The walked path is built from the listed names.
 pub fn steps(path: &[u16], list: &StepList) -> Result<Walked, StepFail> {
@@ -1787,7 +1787,7 @@ pub fn execute(args: &[OsString], s: &Services) -> (String, i32) {
     }
     // check keeps its locks and jobs reads the window's jobs, both in the jobs folder.
     let state_off_pc = !guard::on_this_pc(&s.folders.state);
-    // No output ever lands on the source's disk (RESCUEW-N-3): judged before anything is written.
+    // No output ever lands on the source's disk: judged before anything is written.
     if !s.dev_home_required
         && !state_off_pc
         && let Some(refused) = output_on_source(args, s)
@@ -1883,7 +1883,7 @@ pub fn execute(args: &[OsString], s: &Services) -> (String, i32) {
     })
 }
 
-// ---------- no output on the source's disk (RESCUEW-N-3) ----------
+// ---------- no output on the source's disk ----------
 
 /// A drive path (`\\?\X:\...`) in GUID form (`\\?\Volume{...}\...`), from the mount manager
 /// (nothing on the disk is read); None for a drive that is no local fixed or removable disk.
@@ -1907,7 +1907,7 @@ fn output_place(units: &[u16]) -> Option<Vec<u16>> {
 
 /// The refusal of an output file (`--out`, `--report`, start's `--out`, a background copy's run
 /// file) of any command that would land inside the source of `check` or `run`, or of any
-/// unfinished job (R-6), (by its text or where its
+/// unfinished job, (by its text or where its
 /// folder really is: `inside_source`) or anywhere on the source's physical disk (`same_disk`: a
 /// rescue never writes to the failing disk), before core runs the command and before anything is
 /// written; nothing is written then, `--out` included. None: core judges the line as always.
@@ -1916,7 +1916,7 @@ fn output_on_source(args: &[OsString], s: &Services) -> Option<(String, i32)> {
     let p = core::parse(&APP, args).ok()?;
     let cwd = std::env::current_dir().unwrap_or_default();
     // The sources an output must keep off: the command's own (from the argument, the check or the
-    // job: its drive path and its GUID form), and every unfinished job's (R-6).
+    // job: its drive path and its GUID form), and every unfinished job's.
     let mut sources: Vec<(Vec<u16>, Vec<u16>)> = Vec::new();
     match p.name() {
         "check" => {
@@ -1980,7 +1980,7 @@ fn output_on_source(args: &[OsString], s: &Services) -> Option<(String, i32)> {
     None
 }
 
-/// The sources of the unfinished jobs saved on this PC whose volume is mounted now (R-6): each job's
+/// The sources of the unfinished jobs saved on this PC whose volume is mounted now: each job's
 /// drive path (its volume's letter now, from the mount manager) and GUID form. A job whose volume
 /// is not mounted is skipped: that disk is not there to be written.
 fn unfinished_sources(s: &Services) -> Vec<(Vec<u16>, Vec<u16>)> {
@@ -2566,7 +2566,7 @@ fn detached(l: &Line, call: &Call, s: &Services, admin: bool) -> Outcome<J> {
     out
 }
 
-/// A dead copy's run settled (F22, `cli_runs::settle`): the file rewritten `interrupted`; the job
+/// A dead copy's run settled (`cli_runs::settle`): the file rewritten `interrupted`; the job
 /// waits unfinished (resume carries on).
 fn settle_dead(cfg: &crate::cli_runs::Config, host: &RunHost, id: &str) -> Option<crate::cli_runs::Settle> {
     let rewrite = |rf: &crate::cli_runs::RunFile| -> crate::cli_runs::Settled {
@@ -2603,7 +2603,7 @@ fn status_cmd(arg: &OsStr, call: &Call, s: &Services) -> Outcome<J> {
             ("quiet_ms", J::from(st.run.quiet_ms())),
             ("settled", J::Bool(settled)),
             ("run", run_obj(&r, Some(&st.file))),
-            // A copy that is gone shows no file of the customer's (RESCUEW-N-10).
+            // A copy that is gone shows no file of the customer's.
             ("progress", now_j(&crate::companion_run::Now { current: if st.stale() { None } else { r.progress.current.clone() }, ..r.progress.clone() })),
             ("end", r.end.map_or(J::Null, |(s, p)| obj! { "state" => s, "pause_reason" => p })),
         ];
@@ -3026,7 +3026,7 @@ pub fn lock_names(disks: Option<&[u32]>, guid: &[u16]) -> Vec<String> {
 }
 
 /// Takes every lock of `names` in VibeRescue's own data folder `dir`, or none, through the guard's
-/// own-folder rule (`own_folder`, C-Rescue-1): the folder walked from the drive down, each step
+/// own-folder rule (`own_folder`): the folder walked from the drive down, each step
 /// opened relative to the one above it and never followed (above the data folder a junction onto
 /// a local disk is judged by its target, a symbolic link refused; from the data folder down no
 /// link at all), the data folder itself made by its parent's handle when it is not there yet (on
@@ -3142,11 +3142,11 @@ fn gather(disk: &Disk, folders: &Folders, protected: &Protected, src: &Checked, 
 
 /// What a `Patient` world's open answers when the path's last part turned out to be a link: the
 /// thing itself (opened without following) is a link, or the open that follows reached another
-/// file than the thing itself (RESCUE-N-1).
+/// file than the thing itself.
 pub const THROUGH_LINK: &str = "it leads through a link";
 
 /// What a `Patient` world's open answers when this account may not even look at the thing itself
-/// (its attributes refused): never opened, since only that look tells a link (A-Rescue-1).
+/// (its attributes refused): never opened, since only that look tells a link.
 pub const NOT_LOOKABLE: &str = "this account may not look at it";
 
 /// The source as the destination is judged against it: its place (the window's facts, or, when a
@@ -3223,7 +3223,7 @@ fn gather_on(disk: &Disk, folders: &Folders, protected: &Protected, src: &Checke
     let world = (disk.world)(g.clone(), deadline);
     let volume_side = identity::Local { guid: source_vol.guid.clone(), final_path: source_vol.guid.clone(), ident: win::Ident::default(), disks: disks.clone(), fs: String::new() };
     // Past a folder this account may not list there are no facts: the window's test of the disk
-    // VibeRescue runs from is made on the disks the lock was taken for (RESCUE-N-2).
+    // VibeRescue runs from is made on the disks the lock was taken for.
     let no_facts = || -> Option<Failure> {
         crate::controller::not_the_exe_disk(&*world, &volume_side).err().map(|text| {
             let (code, sentence) = source_refusal(&text);
@@ -3267,7 +3267,7 @@ fn gather_on(disk: &Disk, folders: &Folders, protected: &Protected, src: &Checke
                 });
                 Some(f)
             }
-            // The source itself refused even a look (A-Rescue-1): never opened, and judged as a
+            // The source itself refused even a look: never opened, and judged as a
             // source past a folder that cannot be listed (needs_admin, no facts).
             Err(text) if text.contains(NOT_LOOKABLE) => {
                 put(shared, |x| {
@@ -3401,7 +3401,7 @@ fn judge_dest(disk: &Disk, protected: &Protected, dst: &Checked, vol: &Vol, side
     }
     put(shared, |x| x.dest_walked = Some((path.clone(), place.ident)));
     // The disks: the window's pair check, on the source's own place or, past a folder that could
-    // not be listed, on its volume and disks (RESCUE-N-2).
+    // not be listed, on its volume and disks.
     let pair = if lifted { Verdict::Ok { warnings: Vec::new() } } else { (disk.pair)(&side.local, &Place::Local(place.clone())) };
     put_pair(shared, pair, disks_differ);
     let disk_id = world.disk_info(&place.guid);
@@ -3529,7 +3529,7 @@ fn judge_net_dest(disk: &Disk, own: &[PathBuf], dst: &Checked, side: &SourceSide
 }
 
 /// A profile's own folders the command line follows when they are links (the rescue's one kind
-/// of followed link, kept to the folders Windows moves: RESCUE-N-3).
+/// of followed link, kept to the folders Windows moves).
 pub const FOLLOWED: [&str; 12] = ["Desktop", "Documents", "Downloads", "Pictures", "Music", "Videos", "Favorites", "Contacts", "Links", "Saved Games", "Searches", "3D Objects"];
 
 /// Whether the command line follows a profile folder's link the rescue's walk would follow: only
@@ -3546,7 +3546,7 @@ pub fn may_follow(name: &[u16], own: Option<&[u16]>, root: &[u16]) -> bool {
     let foreign = match profile_part(own) {
         None => false,
         Some((_, false)) => true,
-        // The source's own profile only when the source IS that `Users\<name>` (RESCUEW-N-5): a
+        // The source's own profile only when the source IS that `Users\<name>`: a
         // folder inside a profile is no profile, and a link out of it to its profile's folders is
         // not followed.
         Some((t, true)) => {
@@ -3968,7 +3968,7 @@ fn jobs(private: bool, s: &Services, call: &Call, admin: bool) -> Outcome<J> {
     Outcome::ok(result)
 }
 
-/// A path read from a job file: outside text (RESCUE-N-5). Every control, direction-changing or
+/// A path read from a job file: outside text. Every control, direction-changing or
 /// invisible character is written as visible text (`\u{202e}`, VibeServe's escape: nothing
 /// dropped, never decoded back), and the whole is cut at `PATH_CAP` characters; whether either
 /// happened beside it.
@@ -4074,7 +4074,7 @@ fn job_rows(folder: &Checked, names: &[String], pc: &str, private: bool, elevate
         } else {
             job_progress(at(&files_name), at(&log_name))
         };
-        // The window would offer it, and nothing may have it open right now (RESCUE-N-4).
+        // The window would offer it, and nothing may have it open right now.
         let not_resumable = if !unfinished {
             Some("ended")
         } else if !this_pc {

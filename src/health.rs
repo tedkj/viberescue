@@ -1,4 +1,4 @@
-//! The drive health indicator (SPEC section 3), from the reader's own numbers only: read latency
+//! The drive health indicator, from the reader's own numbers only: read latency
 //! (the median of the last 20 reads against the first minute's), slow reads (over 2 s), timeouts
 //! and errors in the last 5 minutes. Pure: the reader records, the window asks.
 

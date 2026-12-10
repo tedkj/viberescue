@@ -1,12 +1,12 @@
-//! A job's state in the app's local data (SPEC section 5): `rescue-<id>.json` (who, what,
+//! A job's state in the app's local data: `rescue-<id>.json` (who, what,
 //! where: the source's and destination's identities, the layout, the marker's nonce),
 //! `rescue-<id>.files` (one line per walked item, written per tier when its walk ends, each batch
 //! closed by a count line) and `rescue-<id>.log` (append-only, flushed per line: what became of
 //! each item). Restart state = files + log replayed; a torn last line (no newline: a crash
 //! mid-write) is ignored, a batch without its count line is walked again, and any other line
 //! that does not parse makes the job "cannot be resumed" (never silently restarted): it ends
-//! there, Stopped, and its files go like any ended job's (RIN3-1; kept as `.broken` until that
-//! Stopped is on disk and they can be deleted: RF2-6).
+//! there, Stopped, and its files go like any ended job's (kept as `.broken` until that
+//! Stopped is on disk and they can be deleted).
 //!
 //! Paths are kept as raw UTF-16 hex: a name with a lone surrogate comes back exactly.
 
@@ -69,7 +69,7 @@ pub struct DestMeta {
     pub unproven: bool,
     /// The disk's model and hardware serial at Start (`IOCTL_STORAGE_QUERY_PROPERTY`), where
     /// Windows tells them: a byte clone of the destination has the volume's serial and GUID but
-    /// not the disk's serial (R-RESCUE-8). Empty: not known (a share, a volume on several disks).
+    /// not the disk's serial. Empty: not known (a share, a volume on several disks).
     pub disk_model: String,
     pub disk_serial: String,
 }
@@ -99,7 +99,7 @@ pub struct Meta {
     #[serde(default)]
     pub ended_ms: u64,
     /// Program settings go too: the note before Start said so (a profile, a volume, or a folder
-    /// holding NTUSER.DAT), and the report says so again (RIN3-6). An older meta: not known.
+    /// holding NTUSER.DAT), and the report says so again. An older meta: not known.
     #[serde(default)]
     pub settings: bool,
 }
@@ -130,8 +130,8 @@ impl Meta {
     }
 }
 
-/// `dir` is `root` and one clean name more, as `rescue::prepare` makes the job's folder
-/// (IN-VibeRescue-3): a meta from a stick never names a folder elsewhere to resume into.
+/// `dir` is `root` and one clean name more, as `rescue::prepare` makes the job's folder:
+/// a meta from a stick never names a folder elsewhere to resume into.
 pub fn one_below(root: &[u16], dir: &[u16]) -> bool {
     if root.is_empty() || !dir.starts_with(root) {
         return false;
@@ -151,9 +151,9 @@ fn records(dir: &Path, id: &str) -> [PathBuf; 4] {
     [crate::prefs::broken_path(&files), crate::prefs::broken_path(&log), files, log]
 }
 
-/// SEC-Rescue-1 (Ted, 2026-10-28): a job that ended keeps no list of the customer's files: its
+/// A job that ended keeps no list of the customer's files (Ted, 2026-10-28): its
 /// `rescue-<id>.files` and `rescue-<id>.log` in `dir` go, and their `.broken` copies too
-/// (RIN3-1; gone already is fine). Nothing else is touched: not the meta (no file names in it),
+/// (gone already is fine). Nothing else is touched: not the meta (no file names in it),
 /// not another job's, not what was copied.
 pub fn forget_records(dir: &Path, id: &str) -> std::io::Result<()> {
     let mut first = Ok(());
@@ -223,7 +223,7 @@ pub fn has_broken(dir: &Path, id: &str) -> bool {
     records(dir, id)[..2].iter().any(|p| std::fs::symlink_metadata(p).is_ok())
 }
 
-/// RIN3-1: the ids whose records (`.files`, `.log` or their `.broken` copies) lie in `dir` with
+/// The ids whose records (`.files`, `.log` or their `.broken` copies) lie in `dir` with
 /// no meta of their own at all (`rescue-<id>.json` not there: a garbled one was kept aside, or
 /// none was ever written). No resume can reach them. A meta that is there but cannot be read
 /// right now (a hiccup) keeps its id out of this. Only names the app makes, lower-case ids.
@@ -263,7 +263,7 @@ pub fn write_meta(dir: &Path, m: &Meta) -> std::io::Result<()> {
     crate::prefs::write_atomic(&json, &body)
 }
 
-/// The most a job's meta, files list and log may hold (IN-VibeRescue-4): they travel on a
+/// The most a job's meta, files list and log may hold: they travel on a
 /// portable stick, so one is read only up to this, never whole whatever its size. A meta is a
 /// few KB; the list takes about 360 bytes a file (4 GB: over ten million files), the log about
 /// 30 a file and line.
@@ -315,7 +315,7 @@ pub fn list(dir: &Path) -> Vec<(PathBuf, Result<Meta, Bad>)> {
         if id.len() != 12 || !id.bytes().all(|b| b.is_ascii_hexdigit()) {
             continue;
         }
-        // RIN3-3: a meta names the job its file is named for, or it is no job's (a copied or
+        // A meta names the job its file is named for, or it is no job's (a copied or
         // crafted one would act on another job's records).
         let r = read_meta(&e.path()).and_then(|m| if m.id.eq_ignore_ascii_case(id) { Ok(m) } else { Err(Bad::Garbled("it names another job than its file does".into())) });
         out.push((e.path(), r));
@@ -497,7 +497,7 @@ pub fn replay(files: &[u8], log: &[u8]) -> Result<Replay, String> {
             r.outcomes[id as usize] = Some(Outcome::Listed);
         }
     }
-    // IN-VibeRescue-1: an item whose path the job never joins onto its folder (a files list on
+    // An item whose path the job never joins onto its folder (a files list on
     // a stick, damaged or edited: `..`, a stream, a NUL) is refused for its name, whatever the
     // log says: never written, never walked again.
     for (it, o) in r.items.iter().zip(r.outcomes.iter_mut()) {

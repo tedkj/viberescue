@@ -32,7 +32,7 @@ use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, TryRecvError, channel}
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-/// SEC-Rescue-2: what a profile or a volume's program settings carry, said where the
+/// What a profile or a volume's program settings carry, said where the
 /// destination is picked.
 pub const CREDENTIALS_NOTE: &str = "Program settings go too, saved passwords and sign-ins included: keep the copy as safe as the passwords.";
 
@@ -83,7 +83,7 @@ impl Services {
     /// `net::fetch_release_list`, and is the only place that names it.
     pub fn system(state_dir: Option<PathBuf>, portable: Option<String>, fetch: Fetcher<str, Fetched>) -> Services {
         // The exe's identity as this process started from it, taken now, before an install
-        // could replace it, and handed to every check (FED3, RVD7).
+        // could replace it, and handed to every check.
         let started = crate::trust::exe_identity();
         Services {
             copy: Box::new(|t| crate::host::copy_text(t).is_ok()),
@@ -122,7 +122,7 @@ impl Services {
 /// How often the window looks whether a running check has its answer.
 const CHECK_POLL_MS: u64 = 50;
 
-/// `fetch` on a thread of its own, waited for at most `deadline` (FETCH_DEADLINE, review RAB-3):
+/// `fetch` on a thread of its own, waited for at most `deadline` (FETCH_DEADLINE):
 /// past it the answer is `TimedOut`, whatever the site or a proxy is doing, and the thread is
 /// left to end by itself (the real fetcher's read loop stops at the same deadline, and WinHTTP's
 /// own timeouts bound each step); its late answer goes nowhere.
@@ -171,7 +171,7 @@ fn prefs_writer(store: Store<Prefs>, pending: Arc<AtomicUsize>) -> Sender<()> {
 /// At exit (and in tests): let the prefs writer take every change waiting (at most `limit`), then
 /// write what is unwritten onto the file as it is now, on a thread of its own, waited for at most
 /// `limit` too: a prefs file on a share that stopped answering never holds the window's thread
-/// for good (VibePing PING-8, review X15CON-4). When either wait gives up, the store is stopped
+/// for good. When either wait gives up, the store is stopped
 /// (`Store::stop`): after this returns, the only write that can still land is one already inside
 /// `write_atomic` at that moment (whole or not at all; the folder made if missing, so a caller
 /// that removes the folder waits for it first with `Store::settle`). Every later flush writes
@@ -218,7 +218,7 @@ pub(crate) struct SrcFacts {
     pub(crate) disk_serial: String,
     pub(crate) denied: bool,
     pub(crate) shaky: Option<String>,
-    /// Its program settings (AppData) are copied, saved passwords with them (SEC-Rescue-2).
+    /// Its program settings (AppData) are copied, saved passwords with them.
     pub(crate) settings: bool,
 }
 
@@ -260,7 +260,7 @@ pub(crate) struct Ready {
     pub(crate) slot: Option<Slot>,
     pub(crate) replay: Option<Replay>,
     pub(crate) note: Option<String>,
-    /// The job's lock, held since its state was read (a resume: R-RESCUE-5).
+    /// The job's lock, held since its state was read (a resume).
     pub(crate) lock: Option<Arc<state::JobLock>>,
 }
 
@@ -289,8 +289,8 @@ struct Offer {
     done: u64,
     files: u64,
     /// The job's lock, taken when it was found and held until it runs or is let go: no other
-    /// window offers or runs it meanwhile, and its state cannot move under this window's replay
-    /// (R-RESCUE-5, R-RESCUE-9).
+    /// window offers or runs it meanwhile, and its state cannot move under this window's
+    /// replay.
     lock: Option<Arc<state::JobLock>>,
 }
 
@@ -324,15 +324,15 @@ enum Msg {
     Source { seq: u64, r: Result<SrcFacts, String> },
     Dest { seq: u64, r: Result<(Place, Option<Verdict>, Option<u64>), String> },
     LastDest { path: Vec<u16> },
-    /// The last destination from prefs answered (X15CON-9: taken only while none is set).
+    /// The last destination from prefs answered (taken only while none is set).
     Restored { path: Vec<u16> },
     Started { epoch: u64, r: Result<Box<Ready>, String> },
     Engine { epoch: u64, e: Event },
     /// A Resume's checks passed (the helper asked again, and whether a "resume anyway" is to be
     /// kept), or why not.
     Resumed { epoch: u64, r: Result<(Option<Arc<Session>>, Kept), String> },
-    /// The disks cannot be told apart now, for a job started with proof (R-RESCUE-7), or the
-    /// destination's disk reports another hardware serial (R-RESCUE2-2): asked, in `text`.
+    /// The disks cannot be told apart now, for a job started with proof, or the
+    /// destination's disk reports another hardware serial: asked, in `text`.
     Unproven { epoch: u64, offer: Option<Box<Offer>>, text: String, anyway: Anyway },
     Offers { offers: Vec<Offer>, notes: Vec<String>, ends: Vec<EndAsk> },
     /// Jobs that ended: each is asked about (keep or delete its job file).
@@ -353,7 +353,7 @@ struct State {
     lists_seq: u64,
     lists_loading: bool,
     seq: u64,
-    /// The folder picker's own number (X15CON-8): the checks' `seq` moves on while it is open.
+    /// The folder picker's own number: the checks' `seq` moves on while it is open.
     pick_seq: u64,
     source: Option<SourcePick>,
     dest: Option<DestPick>,
@@ -687,7 +687,7 @@ impl App {
         let installed = self.svc.portable.is_none();
         std::thread::spawn(move || {
             let local = inspect(&installed);
-            // The exe updated or replaced under this one while it ran: nothing to compare (FED3).
+            // The exe updated or replaced under this one while it ran: nothing to compare.
             let rows = if local.replaced {
                 crate::check::replaced_rows(&release, &local)
             } else {
@@ -896,7 +896,7 @@ impl App {
         let Some(v) = v else { return };
         // A drive that did not answer in time has no facts and no profiles looked for (so no
         // admin prompt would be planned for another user's): it is not a source until Lists
-        // has read it (X15RFAMBC-3).
+        // has read it.
         if v.silent {
             self.toast(&format!("{}: has not answered yet, so it cannot be the source. Press Look again in the list once it does (a failing disk can take minutes).", v.letter), ToastKind::Info, None);
             return;
@@ -920,7 +920,7 @@ impl App {
     }
 
     /// The folder picker's answer: the newest pick only (by its own number: a check that ends
-    /// while the dialog is open does not drop it, X15CON-8).
+    /// while the dialog is open does not drop it).
     fn picked(&self, seq: u64, r: Result<Vec<u16>, String>) {
         if self.st.borrow().pick_seq != seq {
             return;
@@ -997,7 +997,7 @@ impl App {
     }
 
     /// The restored destination, unless one was picked while it was being asked (a sleeping
-    /// disk or a slow NAS answers late; the user's pick stays, X15CON-9).
+    /// disk or a slow NAS answers late; the user's pick stays).
     fn restored(&self, path: Vec<u16>) {
         if self.st.borrow().dest.is_some() {
             return;
@@ -1081,7 +1081,7 @@ impl App {
         if !self.ready() {
             return;
         }
-        // The disks cannot be told apart: said, and asked (RESCUE-8).
+        // The disks cannot be told apart: said, and asked.
         if self.st.borrow().dest.as_ref().is_some_and(|d| d.unproven) {
             self.ask(Ask::Start, identity::UNPROVEN_ASK.into());
             return;
@@ -1297,9 +1297,9 @@ impl App {
         self.bg(move || {
             let r = (|| -> Result<(Option<Arc<Session>>, Kept), Again> {
                 // Whatever the pause was for: the source answers as the same folder of the same
-                // disk, and the destination is checked as at Start (RESCUE-1), before the job
+                // disk, and the destination is checked as at Start, before the job
                 // writes anything more. All of it under a watchdog: a disk that hangs leaves the
-                // job paused, saying so (R-RESCUE-3).
+                // job paused, saying so.
                 let (w2, r2) = (world.clone(), root_src.clone());
                 let kept = watched(&waiting, check, move |w| -> Result<Kept, Again> {
                     match source.root_answers(&w.g) {
@@ -1375,12 +1375,12 @@ impl App {
                         *lock(slot) = Some(s);
                     }
                     if kept.unproven && !j.meta.dest.unproven {
-                        // "Resume anyway": kept with the job, as at Start (R-RESCUE-7).
+                        // "Resume anyway": kept with the job, as at Start.
                         j.meta.dest.unproven = true;
                         j.run.ctl.keep_unproven();
                     }
                     if let Some((model, serial)) = kept.disk {
-                        // The disk the user said is this one, under its serial now (R-RESCUE2-2).
+                        // The disk the user said is this one, under its serial now.
                         j.meta.dest.disk_model.clone_from(&model);
                         j.meta.dest.disk_serial.clone_from(&serial);
                         j.run.ctl.keep_disk(model, serial);
@@ -1423,8 +1423,8 @@ impl App {
 
     // ---------- closing ----------
 
-    /// The window's close button: a job file still to be asked about is asked first (RRS5-1:
-    /// none is kept unanswered), then a running rescue asks.
+    /// The window's close button: a job file still to be asked about is asked first
+    /// (none is kept unanswered), then a running rescue asks.
     pub fn close_requested(&self) -> slint::CloseRequestResponse {
         if self.end_unanswered() {
             self.end_next();
@@ -1447,7 +1447,7 @@ impl App {
     }
 
     fn close_confirm(&self) {
-        // A job that ended while the close dialog was open is asked about first (RRS5-1).
+        // A job that ended while the close dialog was open is asked about first.
         if self.end_unanswered() {
             if let Some(ui) = self.ui() {
                 ui.set_dialog(0);
@@ -1548,16 +1548,16 @@ impl App {
             let mut offers = Vec::new();
             let mut notes = Vec::new();
             let mut ends = Vec::new();
-            // RIN3-1: records with no meta at all when this start began (one garbled before is
+            // Records with no meta at all when this start began (one garbled before is
             // kept aside, so its records go at the start after the one that said so).
             let orphans = state::orphans(&dir);
             for (path, r) in state::list(&dir) {
                 match r {
                     Ok(m) if m.pc == pc && m.status == Status::Running => {
-                        // Running in another window right now (RESCUE-2): not offered here.
+                        // Running in another window right now: not offered here.
                         // Otherwise its lock is taken now and held with the offer, before its
-                        // state is read (R-RESCUE-5): no lock file is made and dropped just to
-                        // test it, under another window's start (R-RESCUE-9).
+                        // state is read: no lock file is made and dropped just to
+                        // test it, under another window's start.
                         let lock = match state::lock_job(&dir, &m.id) {
                             Ok(l) => Some(Arc::new(l)),
                             Err(state::LockError::Held) => {
@@ -1567,7 +1567,7 @@ impl App {
                             Err(state::LockError::Other(_)) => None,
                         };
                         let (_, f, l) = state::paths(&dir, &m.id);
-                        // Each read up to its cap (IN-VibeRescue-4): one larger is damaged; one
+                        // Each read up to its cap: one larger is damaged; one
                         // that cannot be read now says nothing yet, as before. A pair kept aside
                         // as .broken before is damaged for good.
                         let read = |p: &Path, cap: u64| match state::read_capped(p, cap) {
@@ -1583,8 +1583,8 @@ impl App {
                                 offers.push(Offer { meta: m, done, files: total, lock });
                             }
                             Err(_) => {
-                                // RIN3-1: it can never be resumed, so it ends here; its records go
-                                // once that is on disk (RIN3-4), or are kept aside till then.
+                                // It can never be resumed, so it ends here; its records go
+                                // once that is on disk, or are kept aside till then.
                                 let short = m.short().to_string();
                                 let mut m = m;
                                 m.status = Status::Stopped;
@@ -1599,7 +1599,7 @@ impl App {
                             }
                         }
                     }
-                    // SEC-Rescue-1: a job that ended (on any PC) keeps no file list or log; one left
+                    // A job that ended (on any PC) keeps no file list or log; one left
                     // by an older version, by a crash right at the end, or kept as .broken, goes now.
                     Ok(m) if m.status != Status::Running => {
                         let _ = state::forget_records(&dir, &m.id);
@@ -1617,7 +1617,7 @@ impl App {
                     }
                 }
             }
-            // RIN3-1: records no meta names go, unless a window holds that id right now.
+            // Records no meta names go, unless a window holds that id right now.
             for id in orphans {
                 if let Ok(_lock) = state::lock_job(&dir, &id) {
                     let _ = state::forget_records(&dir, &id);
@@ -1726,7 +1726,7 @@ impl App {
             let mut m = o.meta;
             m.status = Status::Stopped;
             self.bg(move || {
-                // Not resumed: the job ended, so its file list and log go (SEC-Rescue-1).
+                // Not resumed: the job ended, so its file list and log go.
                 if state::write_meta(&dir, &m).is_ok() {
                     let _ = state::forget_records(&dir, &m.id);
                 }
@@ -1754,7 +1754,7 @@ impl App {
     fn end_next(&self) {
         let Some(ui) = self.ui() else { return };
         let Some(dir) = self.svc.state_dir.clone() else { return };
-        // RRS5-1: an ask another dialog took the place of (a disk check, a late reply closing
+        // An ask another dialog took the place of (a disk check, a late reply closing
         // it) was not answered: it goes back to the front, so it is asked again once that
         // dialog is closed. Only Keep and Delete answer it.
         if ui.get_dialog() != 7 {
@@ -1914,7 +1914,7 @@ impl App {
                 ui.set_dest_state(state);
                 ui.set_dest_check(s(check));
                 let mut warnings: Vec<SharedString> = d.warnings.iter().map(s).collect();
-                // SEC-Rescue-2: a profile or a volume copies its program settings, and with them
+                // A profile or a volume copies its program settings, and with them
                 // its saved passwords: said before Start, where the destination is picked.
                 if st.source.as_ref().is_some_and(|p| p.facts.as_ref().map_or(p.kind != SourceKind::Folder, |f| f.settings)) {
                     warnings.push(s(CREDENTIALS_NOTE));
@@ -2065,7 +2065,7 @@ impl App {
             (_, Some(_)) => (String::new(), 0, "Resume"),
             (Some(Pause::User), _) => ("Paused. Resume goes on from where it stopped.".to_string(), 3, "Resume"),
             // The source's path now leads to another folder than the one the rescue started on (a
-            // disk swapped, or a link put above it): said as it is (review r3).
+            // disk swapped, or a link put above it): said as it is.
             (Some(Pause::SourceGone(windows_sys::Win32::Foundation::ERROR_FILE_INVALID)), _) => ("The source folder is not the one this rescue started on (another disk, or something put in its place). Put the same disk back and press Resume.".into(), 4, "Resume"),
             (Some(Pause::SourceGone(_)), _) => ("The source disk stopped answering. Plug it in again (the same disk) and press Resume.".into(), 4, "Resume"),
             (Some(Pause::DestFull), _) => ("The destination is full. Make room on it and press Resume.".into(), 4, "Resume"),
@@ -2121,8 +2121,8 @@ fn dev_any_disk(paths: &[&[u16]]) -> bool {
 #[derive(Debug)]
 pub(crate) enum Again {
     Refused(String),
-    /// Asked first: the disks cannot be told apart now (R-RESCUE-7), or the destination's disk
-    /// reports another hardware serial (R-RESCUE2-2). `anyway`: what a yes covers.
+    /// Asked first: the disks cannot be told apart now, or the destination's disk
+    /// reports another hardware serial. `anyway`: what a yes covers.
     Ask { text: String, anyway: Anyway },
 }
 
@@ -2176,8 +2176,8 @@ pub const RESUME_STILL_WAITING: &str = "Windows is still waiting on a disk from 
 
 /// `checks` on a worker of their own with the watchdog every job has (the reader's: its
 /// synchronous I/O cancelled past `limit`), and not waited for past `limit` and a grace: a
-/// Resume always comes back, and a hang leaves the job paused with the reason (RESCUE-13,
-/// R-RESCUE-3).
+/// Resume always comes back, and a hang leaves the job paused with the
+/// reason.
 /// `waiting` counts this window's checks given up on whose worker Windows still holds (a disk that
 /// does not answer even a cancel): while one is, a new Resume says so instead of leaving another
 /// thread there.
@@ -2223,7 +2223,7 @@ pub(crate) fn watched<T: Send + 'static>(waiting: &Arc<AtomicUsize>, limit: Dura
 }
 
 /// The source is not the disk VibeRescue runs from: its disks and the exe's are disjoint. The
-/// exe's disks unknown (and not a share) cannot prove it (RESCUE-12).
+/// exe's disks unknown (and not a share) cannot prove it.
 pub(crate) fn not_the_exe_disk(world: &dyn World, local: &Local) -> Result<(), String> {
     if dev_any_disk(&[&local.final_path]) {
         return Ok(());
@@ -2381,7 +2381,7 @@ pub(crate) fn prepare_start(world: &dyn World, kind: SourceKind, src_path: &[u16
             meta.dest.serial = l.ident.serial;
             meta.dest.guid = win::lossy(&l.guid);
             // The disk itself, where Windows tells (a clone has the volume's serial and GUID but
-            // not the disk's serial: R-RESCUE-8).
+            // not the disk's serial).
             let (model, serial) = world.disk_info(&l.guid);
             meta.dest.disk_model = model;
             meta.dest.disk_serial = serial;
@@ -2393,8 +2393,8 @@ pub(crate) fn prepare_start(world: &dyn World, kind: SourceKind, src_path: &[u16
 
 pub(crate) const NOT_SAME_DEST: &str = "This is not the same destination: the rescue's folder or its marker is not there. Reconnect the destination the rescue started on and press Resume.";
 
-/// The ask when the destination's disk reports another hardware serial than at Start
-/// (R-RESCUE2-2): both, and why the same disk may differ.
+/// The ask when the destination's disk reports another hardware serial than at Start:
+/// both, and why the same disk may differ.
 pub fn other_serial_ask(model_then: &str, then: &str, model_now: &str, now: &str) -> String {
     let disk = |m: &str, s: &str| if m.trim().is_empty() { format!("serial {}", clean_max(s, 40)) } else { format!("{}, serial {}", clean_max(m, 60), clean_max(s, 40)) };
     format!(
@@ -2407,10 +2407,10 @@ pub fn other_serial_ask(model_then: &str, then: &str, model_now: &str, now: &str
 /// The destination checked again before a resumed job writes anything (every Resume, and a
 /// resume after a crash), as at Start: the same volume (its serial and GUID name, and its disk's
 /// hardware serial where both are known) or the same share, still on another disk than the
-/// source, and the job's folder with its marker. Each step under `w`'s watchdog (R-RESCUE-3).
+/// source, and the job's folder with its marker. Each step under `w`'s watchdog.
 /// What cannot be proven is asked, after everything that refuses flat (another volume, one disk
-/// for both, no marker): the pair unproven now for a job started with proof (R-RESCUE-7), and a
-/// disk that reports another hardware serial (R-RESCUE2-2: the same disk behind another bridge,
+/// for both, no marker): the pair unproven now for a job started with proof, and a
+/// disk that reports another hardware serial (the same disk behind another bridge,
 /// or a copy). `ok` is what the user said yes to; `Kept` what the job keeps of it.
 pub(crate) fn check_dest_again(world: &dyn World, meta: &Meta, dest: &dyn crate::dest::Dest, src_root: &[u16], w: &Watch, ok: &Anyway) -> Result<Kept, Again> {
     let root = win::units_unhex(&meta.dest.root).ok_or("the rescue's state is damaged")?;
@@ -2438,7 +2438,7 @@ pub(crate) fn check_dest_again(world: &dyn World, meta: &Meta, dest: &dyn crate:
     let local = w.op(|| world.local(src_root)).map_err(|e| format!("The source does not answer: {e}."))?;
     match pair(&local, &place) {
         Verdict::Refused(t) => return Err(t.into()),
-        // Started with proof: never on the quiet now; asked, as at Start (R-RESCUE-7).
+        // Started with proof: never on the quiet now; asked, as at Start.
         Verdict::Unproven { .. } if !meta.dest.unproven => {
             if !ok.pair {
                 texts.push(identity::UNPROVEN_RESUME_ASK.to_string());
@@ -2461,7 +2461,7 @@ pub(crate) fn check_dest_again(world: &dyn World, meta: &Meta, dest: &dyn crate:
 /// source found again by its volume serial, root file id and label (another PC gives the volume
 /// another GUID), the destination checked as at every Resume (all under a watchdog), the state
 /// replayed, the helper asked again when the job needs it (on a worker). The lock goes to the
-/// engine, so the state cannot move between the replay and the run (R-RESCUE-5).
+/// engine, so the state cannot move between the replay and the run.
 #[allow(clippy::too_many_arguments)]
 fn prepare_resume(world: Arc<dyn World>, mut meta: Meta, dir: &Path, hwnd: isize, lock: Option<Arc<state::JobLock>>, waiting: &Arc<AtomicUsize>, check: Duration, ok: &Anyway) -> Result<Ready, Again> {
     let lock = match lock {
@@ -2482,16 +2482,16 @@ fn prepare_resume(world: Arc<dyn World>, mut meta: Meta, dir: &Path, hwnd: isize
         Ok((vol, root, dest, kept))
     })??;
     if kept.unproven {
-        // "Resume anyway": kept with the job, as at Start (R-RESCUE-7).
+        // "Resume anyway": kept with the job, as at Start.
         meta.dest.unproven = true;
     }
     if let Some((model, serial)) = kept.disk {
-        // The disk the user said is this one, under its serial now (R-RESCUE2-2).
+        // The disk the user said is this one, under its serial now.
         meta.dest.disk_model = model;
         meta.dest.disk_serial = serial;
     }
     let (_, files, log) = state::paths(dir, &meta.id);
-    // Each read up to its cap (IN-VibeRescue-4): one larger is damaged.
+    // Each read up to its cap: one larger is damaged.
     let capped = |p: &Path, cap: u64| state::read_capped(p, cap).map_err(|b| match b {
         state::Bad::Unreadable(e) => e,
         state::Bad::Garbled(e) => format!("The rescue's state is damaged ({e}): it cannot be resumed."),

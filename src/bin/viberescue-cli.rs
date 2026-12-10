@@ -3,7 +3,7 @@
 // never makes a window, and in this round it only reads (the rescue itself stays in the window).
 
 fn main() {
-    // DLL hardening, first of all, as in the window's exe (VibeLink LINK-1): every DLL loaded from
+    // DLL hardening, first of all, as in the window's exe: every DLL loaded from
     // here on comes from System32, never from the exe's own folder. The static imports are covered
     // by the link flag /DEPENDENTLOADFLAG:0x800 (build.rs). tests/pe.rs checks this block comes
     // first.
@@ -13,7 +13,7 @@ fn main() {
         SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_SYSTEM32);
     }
     // No Windows "No Disk" box: listing the volumes touches an empty card reader, and the error
-    // comes back to the code instead (review fix-popup); and no "has stopped working" box either
+    // comes back to the code instead; and no "has stopped working" box either
     // (SEM_NOGPFAULTERRORBOX): a script waiting on this exe must never wait on a dialog nobody
     // sees. The command line only; the window's exe keeps its own block. tests/pe.rs checks this
     // block comes next.

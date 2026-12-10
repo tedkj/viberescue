@@ -1,4 +1,4 @@
-//! Portable mode, for the field kit's USB stick (SPEC section 8). Decided at start, before any
+//! Portable mode, for the field kit's USB stick. Decided at start, before any
 //! prefs are read: VibeRescue is portable when a file named `portable` (exactly, any case, no
 //! extension; a folder does not count) sits next to the exe, or the exe's volume is removable
 //! (`GetDriveTypeW` DRIVE_REMOVABLE, or its disk reports a USB, SD or MMC bus through
@@ -116,15 +116,15 @@ pub fn paths(dir: &Path) -> crate::host::Paths {
     crate::host::Paths { config: data.join("config"), local_data: data.join("local") }
 }
 
-/// What a customer's job file (`rescue-<id>.json`) holds, for people (RF2-5: all of it). The
-/// tip, SPEC and the keep-or-delete dialog say these words (About did until About v2).
+/// What a customer's job file (`rescue-<id>.json`) holds, for people (all of it). The
+/// tip and the keep-or-delete dialog say these words (About did until About v2).
 pub const JOB_FILE_HOLDS: &str = "the customer's name, the folder it was copied from, the names of the user accounts found there, the drive letter and volume label, both disks (model and serial), the volume and folder ids, the PC, the dates and where it was copied to";
 
 /// What Windows records of any program it runs (it was About's portable paragraph, with the job
 /// file's words, which the tip already said).
 pub const TRACE: &str = "Nothing goes to this PC's profile or registry, but Windows still records that a program ran (Prefetch, recent-programs lists).";
 
-/// The Portable chip's tooltip (RIN3-2: what stays on the stick, said plainly). `dir` is the
+/// The Portable chip's tooltip (what stays on the stick, said plainly). `dir` is the
 /// data folder, for people.
 pub fn tip(dir: &str) -> String {
     format!(

@@ -24,7 +24,7 @@ pub enum Kind {
     /// A folder the first pass could not list (the second tries again).
     Folder,
     /// A junction, symlink or mount point that lands outside the source: not followed, listed
-    /// with where it points (RESCUE-4).
+    /// with where it points.
     Link,
 }
 

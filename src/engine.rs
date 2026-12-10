@@ -1,4 +1,4 @@
-//! A rescue job, run (SPEC sections 2-5): one reader thread for the source (this one: the walk
+//! A rescue job, run: one reader thread for the source (this one: the walk
 //! and every read), one writer thread for the destination, a bounded queue of 8 chunks between.
 //!
 //! Tier by tier, each tier is walked and then read in pass 1 (1 MiB reads, 5 s each; a read
@@ -48,7 +48,7 @@ pub struct Timing {
     /// Waiting this long: the window says to unplug the disk and plug it in again.
     pub unplug: Duration,
     /// A Resume's checks of the source and the destination: past this they are given up on and
-    /// the job stays paused, saying so (R-RESCUE-3).
+    /// the job stays paused, saying so.
     pub check: Duration,
 }
 
@@ -91,7 +91,7 @@ pub enum Pause {
     DestGone(u32),
     /// The administrator helper ended (opens of another user's files fail now).
     HelperGone,
-    /// The administrator helper gave up: the disk left too many of its opens hanging (RESCUE-9).
+    /// The administrator helper gave up: the disk left too many of its opens hanging.
     HelperStuck,
 }
 
@@ -105,10 +105,10 @@ struct CtlState {
     crash_in: Option<u32>,
     /// A checkpoint waited for Resume since this was last taken.
     waited: bool,
-    /// The user said at a Resume to go on although the disks cannot be told apart (R-RESCUE-7):
+    /// The user said at a Resume to go on although the disks cannot be told apart:
     /// kept in the job's meta.
     dest_unproven: bool,
-    /// The destination's disk model and serial a "Resume anyway" accepted (R-RESCUE2-2): kept
+    /// The destination's disk model and serial a "Resume anyway" accepted: kept
     /// in the job's meta.
     dest_disk: Option<(String, String)>,
 }
@@ -258,7 +258,7 @@ pub struct Setup {
     pub timing: Timing,
     /// A job read back after a crash or a reboot: its layout is in the meta.
     pub replay: Option<Replay>,
-    /// The job's lock, taken by the window before it read the job's state (R-RESCUE-5); None:
+    /// The job's lock, taken by the window before it read the job's state; None:
     /// the engine takes it.
     pub lock: Option<Arc<state::JobLock>>,
 }
@@ -373,7 +373,7 @@ fn round_up(n: u64, unit: u64) -> u64 {
 
 fn run(s: Setup, records: Option<Records>, ctl: Arc<Control>, model: Shared, g: Arc<Guard>, events: Box<dyn Fn(Event) + Send>) {
     g.bind_reader();
-    // One window per job (RESCUE-2): the job's lock, held until this thread ends. Another
+    // One window per job: the job's lock, held until this thread ends. Another
     // window has it: nothing of this job is touched here.
     let _lock = match (&s.lock, &s.state_dir) {
         (Some(l), _) => Some(l.clone()),
@@ -442,10 +442,10 @@ fn run(s: Setup, records: Option<Records>, ctl: Arc<Control>, model: Shared, g: 
     let _ = c.wtx.send(writer::Msg::Quit);
     drop(c.wtx);
     let _ = wthread.join();
-    // SEC-Rescue-1 (Ted, 2026-10-28): the job ended (finished or stopped: never resumed again),
+    // Ted, 2026-10-28: the job ended (finished or stopped: never resumed again),
     // so its list of the customer's files and its log go, closed first. Only those two files of
-    // this job's; the meta and everything copied stay. Only once the ended status is on disk
-    // (RIN3-4): a meta still saying Running resumes from them, and a crash in between is
+    // this job's; the meta and everything copied stay. Only once the ended status is on disk:
+    // a meta still saying Running resumes from them, and a crash in between is
     // finished by the next start.
     if saved
         && c.meta.status != Status::Running
@@ -507,7 +507,7 @@ impl Ctx {
     }
 
     /// Between steps: wait while paused (false: stopped). After a pause, the writer checks the
-    /// destination is still this job's before it writes anything more (RESCUE-1).
+    /// destination is still this job's before it writes anything more.
     fn checkpoint(&self) -> bool {
         if !self.ctl.checkpoint() {
             return false;
@@ -626,7 +626,7 @@ impl Ctx {
                 }
             }
             // Never finished with a destination problem unsaid: every file of the job has its
-            // answer only once the writer is through without one (FEC2).
+            // answer only once the writer is through without one.
             self.sync_writer();
             match self.wstatus.problem() {
                 None => break,
@@ -801,7 +801,7 @@ impl Ctx {
             }
             // The last file's last chunks and its end may still be with the writer: a
             // destination problem there is the job's too, never left for a next file that may
-            // not come (FEC2).
+            // not come.
             self.sync_writer();
             if let Some(p) = self.wstatus.problem() {
                 if !self.wait(dest_pause(p)) {
@@ -853,7 +853,7 @@ impl Ctx {
         }
     }
 
-    /// A read's numbers (and the helper is told the app is still reading: RESCUE-3).
+    /// A read's numbers (and the helper is told the app is still reading).
     fn stat(&self, t0: Instant, r: Read) {
         self.src.touch();
         let mut m = self.model();
@@ -881,8 +881,8 @@ impl Ctx {
             Ok(f) => f,
             Err(fail) => return self.open_failed(id, fail, pass, t0),
         };
-        // The version this open reads (None: it cannot say). Not known is not a difference
-        // (RVC1, RVC2-4): the writer then goes on from a part on the version its own sidecar
+        // The version this open reads (None: it cannot say). Not known is not a difference:
+        // the writer then goes on from a part on the version its own sidecar
         // names, and only a new part takes the walk's.
         let now = f.now();
         let (size, _) = now.unwrap_or((item.size, item.mtime));
@@ -918,8 +918,8 @@ impl Ctx {
     }
 
     /// Ask the writer for the file's start (its part's verified length, when the part holds the
-    /// version `src` says: FEC1) and the size and time of the version to read. A part in place is
-    /// read back first (minutes for a big one): the helper is kept alive meanwhile (R-RESCUE-2).
+    /// version `src` says) and the size and time of the version to read. A part in place is
+    /// read back first (minutes for a big one): the helper is kept alive meanwhile.
     fn begin(&mut self, id: u32, size: u64, src: Option<(u64, u64)>, pass: u8) -> Result<(u64, (u64, u64)), Next> {
         let _busy = self.src.hold();
         let (tx, rx) = std::sync::mpsc::channel();
@@ -970,7 +970,7 @@ impl Ctx {
         // answers from the part on the destination, never from the log, whose `have` misses what
         // was saved after it (a crash mid-file): what is verified stays, partly recovered with
         // the rest skipped; nothing verified: not copied. No part is ever deleted for an open
-        // that failed (R-RESCUE-1).
+        // that failed.
         let _busy = self.src.hold();
         let (tx, rx) = std::sync::mpsc::channel();
         if self.wtx.send(writer::Msg::Settle { id, why, code, pass, reply: tx }).is_err() {

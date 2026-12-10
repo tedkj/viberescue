@@ -94,7 +94,7 @@ pub enum Fail {
     Os(u32),
     /// The administrator helper is gone (its pipe broke): opens through it cannot work now.
     HelperGone,
-    /// The administrator helper gave up on the disk: too many of its opens hung (RESCUE-9).
+    /// The administrator helper gave up on the disk: too many of its opens hung.
     HelperStuck,
     /// The source holds this open back until it is answered (the command line's: another user's
     /// profile met without `--skip-denied`): nothing read, nothing recorded, the run pauses.
@@ -148,7 +148,7 @@ pub struct Guard {
     /// The job is over: the watchdog ends.
     pub done: AtomicBool,
     /// Held by `begin`, `end` and the watchdog's look: a cancel decided for one operation never
-    /// lands on the next one (RESCUE-13).
+    /// lands on the next one.
     gate: Mutex<()>,
     /// Tests: called by the watchdog between deciding to cancel and cancelling.
     #[doc(hidden)]
@@ -256,8 +256,8 @@ pub fn watchdog(g: Arc<Guard>) {
 // ---------- the trait ----------
 
 /// Held while the app works for the job without reading the source (a part read back from the
-/// destination, the writer catching up): the helper is kept alive meanwhile, as by reads
-/// (R-RESCUE-2). Dropped: busy no more.
+/// destination, the writer catching up): the helper is kept alive meanwhile, as by reads.
+/// Dropped: busy no more.
 pub struct Hold(Option<Box<dyn Send>>);
 
 impl Hold {
@@ -411,7 +411,7 @@ pub struct Real {
     opener: Box<dyn Opener>,
     /// Link targets opened to be followed (tests: nothing else is ever opened outside the source).
     target_opens: AtomicU64,
-    /// How its links' drive letters are read (FS6): found at the first link, under its guard.
+    /// How its links' drive letters are read: found at the first link, under its guard.
     letters: std::sync::OnceLock<Letters>,
     /// Opened by this process itself (no helper): every folder and file is reached from the root
     /// one name at a time, relative to the folder above, as itself (`folder_at`), so a link on the
@@ -427,11 +427,11 @@ pub struct Real {
     tags: crate::companion_run::TagQuery,
     /// What `link` judged for a profile's own top-level folder that is a link, by its relative path:
     /// asked again within the job (the walk asks at the entry and at its listing), the same answer
-    /// without opening anything (review r4; only profile folders, so it stays small: r5).
+    /// without opening anything (only profile folders, so it stays small).
     judged: Mutex<std::collections::HashMap<Vec<u16>, Link>>,
     /// A judging open of a followed link's target that failed (it did not answer, or another
     /// error): `list_link` answers it once without opening again, so a target that hangs costs one
-    /// time limit per walk (review r5). No handle is ever kept between steps.
+    /// time limit per walk. No handle is ever kept between steps.
     failed: Mutex<std::collections::HashMap<Vec<u16>, Fail>>,
 }
 
@@ -526,7 +526,7 @@ impl Real {
                 t
             }
         };
-        // A target already judged and listed is opened again per file: not counted (review r4).
+        // A target already judged and listed is opened again per file: not counted.
         self.open_followed(&target, limit, g, fresh)
     }
 
@@ -540,10 +540,10 @@ impl Real {
     }
 
     /// A followed link's target opened by its own local path: a plain folder of the volume it
-    /// names, and (review r3) not one that lies inside the source (`Inside`) or holds it, nor a link
+    /// names, and not one that lies inside the source (`Inside`) or holds it, nor a link
     /// or a folder of another volume (`Off`), by where it REALLY leads (its opened handle's final
     /// path: a chained junction or an 8.3 spelling slips past the text rule). `count`: a judging
-    /// open, counted in `target_opens` (review r4).
+    /// open, counted in `target_opens`.
     fn judge_target(&self, target: &[u16], limit: Duration, g: &Guard, count: bool) -> Result<Handle, TargetNo> {
         if count {
             self.target_opens.fetch_add(1, Ordering::SeqCst);
@@ -624,7 +624,7 @@ impl Real {
         Ok(h)
     }
 
-    /// How this source's link letters are read (FS6; asked once, under the caller's guard).
+    /// How this source's link letters are read (asked once, under the caller's guard).
     pub fn letters(&self) -> &Letters {
         self.letters.get_or_init(|| letters_for(&self.root_final))
     }
@@ -727,7 +727,7 @@ impl Source for Real {
 
     fn layout_known(&self, profiles: &[Vec<u16>]) {
         *self.profiles.lock().unwrap_or_else(|e| e.into_inner()) = Some(profiles.to_vec());
-        // A job (re)starts here: no judging failure of an earlier walk is answered (review r6).
+        // A job (re)starts here: no judging failure of an earlier walk is answered.
         self.failed.lock().unwrap_or_else(|e| e.into_inner()).clear();
     }
 
@@ -743,13 +743,13 @@ impl Source for Real {
             LinkData::Link(p, s) => (p, s),
         };
         let mut k = self.decide(&print, &subst, profile_folder);
-        // Review r3: a link the text rule would follow is judged by where it really leads before
+        // A link the text rule would follow is judged by where it really leads before
         // the walk takes it: a target inside the source says nothing (it is copied at its own
-        // place, review r4); one that is the source or holds it, is itself a link, is not a folder
-        // of the volume it names, or is not there (a dangling Documents link, review r4) is listed
+        // place); one that is the source or holds it, is itself a link, is not a folder
+        // of the volume it names, or is not there (a dangling Documents link) is listed
         // as a link not followed, with where it points: never copied a second time, never an unread
         // folder. Only that target is opened to judge it, and let go at once: VibeRescue holds no
-        // handle on the source between steps (review r5), so its listing opens it again. A target
+        // handle on the source between steps, so its listing opens it again. A target
         // that does not answer, or refuses this account, is left to the listing, which answers that
         // failure once without opening again (`failed`: one time limit per walk).
         if k.follow
@@ -759,7 +759,7 @@ impl Source for Real {
                 Ok(h) => drop(h),
                 Err(TargetNo::Inside) => k = Link { target: k.target, inside: true, follow: false },
                 Err(TargetNo::Off | TargetNo::Fail(Fail::Os(ERROR_FILE_NOT_FOUND | ERROR_PATH_NOT_FOUND))) => k = Link { target: k.target, inside: false, follow: false },
-                // Remembered only for the disk's own answers (no answer, an error); review r6.
+                // Remembered only for the disk's own answers (no answer, an error).
                 Err(TargetNo::Fail(f @ (Fail::Timeout | Fail::Os(_)))) => {
                     self.failed.lock().unwrap_or_else(|e| e.into_inner()).insert(rel.to_vec(), f);
                 }
@@ -774,7 +774,7 @@ impl Source for Real {
     }
 
     fn list_link(&self, rel: &[u16], limit: Duration, g: &Guard) -> Result<Vec<Entry>, Fail> {
-        // A judging open that just failed is the listing's answer, once (review r5).
+        // A judging open that just failed is the listing's answer, once.
         if let Some(f) = self.failed.lock().unwrap_or_else(|e| e.into_inner()).remove(rel) {
             return Err(f);
         }
@@ -798,7 +798,7 @@ impl Source for Real {
 
     fn root_answers(&self, g: &Guard) -> Answer {
         // Asked after an error and at every Resume: a judging failure from before is no answer for
-        // the walk that follows; it opens the target again (review r6).
+        // the walk that follows; it opens the target again.
         self.failed.lock().unwrap_or_else(|e| e.into_inner()).clear();
         g.begin(Duration::from_secs(10), true);
         let r = crate::identity::locate(&self.root);
@@ -964,7 +964,7 @@ fn ascii_eq(a: &[u16], b: &[u16]) -> bool {
     a.len() == b.len() && a.iter().zip(b).all(|(&x, &y)| low(x) == low(y))
 }
 
-/// How the drive letters in a link's target are read (FS6).
+/// How the drive letters in a link's target are read.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Letters {
     /// The source is on the running Windows' own volume: its links were made on this PC, so
@@ -982,8 +982,8 @@ pub enum Letters {
 /// A link's own target as a local path in GUID form (`\??\D:\x` → `\\?\Volume{…}\x`;
 /// `\??\Volume{…}\x` as it is), from its substitute name alone. None for anything else: a share
 /// (`\??\UNC\…`), a relative symlink, a letter that is no local disk's (a mapped or subst
-/// drive), a letter of another PC (`letters`, FS6). `volume_of` answers for a drive letter from
-/// the mount manager: nothing on a disk or on the network is opened to decide (R-RESCUE-4).
+/// drive), a letter of another PC (`letters`). `volume_of` answers for a drive letter from
+/// the mount manager: nothing on a disk or on the network is opened to decide.
 pub fn local_target(subst: &[u16], letters: &Letters, volume_of: &dyn Fn(u16) -> Option<Vec<u16>>) -> Option<Vec<u16>> {
     let pre = win::w(r"\??\");
     let rest = subst.strip_prefix(pre.as_slice())?;
@@ -1018,7 +1018,7 @@ pub fn local_target(subst: &[u16], letters: &Letters, volume_of: &dyn Fn(u16) ->
     Some(v)
 }
 
-/// FS6: how the source's link letters are read, from where it is (`root_final`, GUID form).
+/// How the source's link letters are read, from where it is (`root_final`, GUID form).
 /// Asks the mount manager for the running Windows' volume, and only on another volume whether
 /// its root holds `Windows` and `Users` (two attribute reads of the source itself; no link
 /// target is opened).

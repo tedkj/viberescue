@@ -1,4 +1,4 @@
-//! The writer thread (SPEC section 4): one per job, fed by the reader through a bounded queue of
+//! The writer thread: one per job, fed by the reader through a bounded queue of
 //! 8 chunks. Each chunk is written to the file's part (`<name>.<6 hex>.vrpart`, created new,
 //! unbuffered and write-through), its hash appended to the sidecar, then the range is read back
 //! unbuffered from the destination and compared: a mismatch rewrites it once from the buffer
@@ -65,7 +65,7 @@ pub enum Problem {
 
 pub enum Start {
     /// Read from this offset (a part's verified length, or 0), the version of this size and
-    /// last-write time: the open's, or when it could not say, the one the part holds (RVC2-4).
+    /// last-write time: the open's, or when it could not say, the one the part holds.
     From(u64, (u64, u64)),
     /// The writer answered for this file already (the destination refused it): do not read.
     Skip,
@@ -75,11 +75,11 @@ pub enum Start {
 
 pub enum Msg {
     /// `src`: the source file's size and last-write time as this open reads them: a part is
-    /// continued only when it holds that version (FEC1). None: they could not be read, which is
-    /// no difference: a part goes on, on the version it holds (RVC2-4).
+    /// continued only when it holds that version. None: they could not be read, which is
+    /// no difference: a part goes on, on the version it holds.
     Begin { id: u32, size: u64, src: Option<(u64, u64)>, pass: u8, reply: Sender<Start> },
     /// The file's open failed for good (gone, refused, hanging): answered from its part on the
-    /// destination, never from the log (R-RESCUE-1). Nothing is made for it: no part, no folder.
+    /// destination, never from the log. Nothing is made for it: no part, no folder.
     /// The reply is `Problem` when the job must pause, `Skip` otherwise.
     Settle { id: u32, why: Why, code: u32, pass: u8, reply: Sender<Start> },
     Chunk(Chunk),
@@ -180,7 +180,7 @@ struct Cur {
     verified: u64,
     bad: Vec<Range>,
     skipped: Vec<Range>,
-    /// The last-write time of the version the part holds: the copy gets it (FEC1).
+    /// The last-write time of the version the part holds: the copy gets it.
     mtime: u64,
     /// The sidecar's first line, still to be written with the first chunk's.
     head: Option<String>,
@@ -259,7 +259,7 @@ struct W {
 
 /// Why a part found in place could not be looked at.
 enum Unseen {
-    /// Its sidecar could not be read (R-RESCUE2-3).
+    /// Its sidecar could not be read.
     Sums(u32),
     /// The part itself, or a cut that failed.
     Dest(u32),
@@ -375,7 +375,7 @@ impl W {
 
     /// `over`: the old part was just deleted for a start-over. Its name can stay delete-pending
     /// a moment (a scanner holding it with delete sharing, on exFAT or FAT32), so an open or
-    /// create that fails then answers through `later`, as the delete itself does (RVC2-5).
+    /// create that fails then answers through `later`, as the delete itself does.
     fn begin_part(&mut self, id: u32, size: u64, src: Option<(u64, u64)>, pass: u8, over: bool) -> Start {
         self.cur = None;
         if self.problem() {
@@ -393,10 +393,10 @@ impl W {
         let walk = (item.size, item.mtime);
         let (part, verified, bad, skipped, head, (size, mtime)) = match self.cfg.dest.open(&part_path) {
             Ok(mut p) => match self.verify_part(p.as_mut(), &sums_path, sparse) {
-                // Continued only when it holds the version of the file this open reads (FEC1):
+                // Continued only when it holds the version of the file this open reads:
                 // its size and last-write time as at the open its first bytes came from. A part
                 // longer than that version, or of another version, starts again. Only a known
-                // difference throws verified bytes away (RVC1, RVC2-4): a sidecar from before
+                // difference throws verified bytes away: a sidecar from before
                 // the line stands for the walk's version, and an open that cannot say its own
                 // version is no difference: the part goes on, on the version it holds.
                 Ok((v, b, s, origin)) => {
@@ -407,7 +407,7 @@ impl W {
                     } else {
                         drop(p);
                         // A delete refused for a passing reason (a scanner holding the part) is
-                        // tried again in pass 2, as an unreadable sidecar is (RVC2).
+                        // tried again in pass 2, as an unreadable sidecar is.
                         if let Err(e) = self.cfg.dest.delete(&part_path) {
                             return self.later(id, e, pass);
                         }
@@ -440,7 +440,7 @@ impl W {
     /// The file's open failed for good: what its part holds verified stays (partly recovered,
     /// the rest skipped), a file with nothing verified is not copied. Its part is looked at as it
     /// is on the destination, so bytes saved after the log's last word on the file (a crash mid
-    /// file) count too (R-RESCUE-1). Never a part made, never a folder.
+    /// file) count too. Never a part made, never a folder.
     fn settle(&mut self, id: u32, why: Why, code: u32, pass: u8) -> Start {
         use windows_sys::Win32::Foundation::{ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND};
         self.cur = None;
@@ -456,7 +456,7 @@ impl W {
                 Ok((verified, bad, skipped, origin)) => {
                     self.cfg.status.abandoned.store(u32::MAX, Ordering::SeqCst);
                     // The size and time of the version the part holds, where its sidecar says
-                    // them (FEC1). The part is never cut below what it holds verified.
+                    // them. The part is never cut below what it holds verified.
                     let (size, mtime) = origin.unwrap_or((item.size, item.mtime));
                     let size = size.max(verified);
                     self.cur = Some(Cur { id, pass, item, size, part: p, sums_path, verified, bad, skipped, mtime, head: None });
@@ -496,7 +496,7 @@ impl W {
     /// The file's sidecar could not be read (a scanner holding it, a device error that may pass):
     /// the job's problem, or the file tried again later with its part and sidecar as they are
     /// (pass 1 defers it; in pass 2 it is not copied, its part kept). What the sidecar vouches
-    /// for is never cut on a read that failed (R-RESCUE2-3).
+    /// for is never cut on a read that failed.
     fn later(&mut self, id: u32, code: u32, pass: u8) -> Start {
         if pass == 1
             && let Ok(c) = self.classify(code)
@@ -523,7 +523,7 @@ impl W {
 
     /// A part found in place: trusted up to the last chunk whose bytes read back match its
     /// sidecar line; the rest is cut off (the part and the sidecar both). The sidecar is read a
-    /// block at a time, whatever its length (R-RESCUE-6: a 210 GB file read in 64 KiB chunks
+    /// block at a time, whatever its length (a 210 GB file read in 64 KiB chunks
     /// has 3.4 million lines, 280 MB), and only the running sums are kept. A hole of a sparse
     /// part is zeros by definition: its lines are checked against the hash of zeros, unread.
     /// Also the source's size and last-write time its first line names (None: no such line).
@@ -547,7 +547,7 @@ impl W {
                 Ok(n) => n,
                 Err(ERROR_FILE_NOT_FOUND) if pos == 0 => 0,
                 // A read that failed says nothing of the sidecar's lines: the part stays as it
-                // is, nothing cut (R-RESCUE2-3). Only a line torn or wrong earns a cut.
+                // is, nothing cut. Only a line torn or wrong earns a cut.
                 Err(e) => return Err(Unseen::Sums(e)),
             };
             pos += n as u64;
@@ -600,7 +600,7 @@ impl W {
             if !data.is_some_and(|(asked, _, end)| asked <= r.off && r.off < end) {
                 // A part that cannot say where its holes are (exFAT and FAT32 have no
                 // FSCTL_QUERY_ALLOCATED_RANGES, and no sparse files) knows no hole: every chunk
-                // from here on is read back, as for any part (R-RESCUE2-1).
+                // from here on is read back, as for any part.
                 let (s, e) = match p.data_range(r.off) {
                     Ok(d) => d.unwrap_or((u64::MAX, u64::MAX)),
                     Err(_) => (r.off, u64::MAX),
@@ -649,7 +649,7 @@ impl W {
             }
             if attempt == 0 {
                 let sums = cur.sums_path.clone();
-                // The first chunk's line comes after the sidecar's first line (FEC1).
+                // The first chunk's line comes after the sidecar's first line.
                 let text = cur.head.take().map_or_else(|| line.clone(), |h| h + &line);
                 if let Err(e) = self.cfg.dest.append(&sums, text.as_bytes()) {
                     return self.failed(e);
@@ -738,7 +738,7 @@ impl W {
             }
         }
         let c = self.cur.as_mut().unwrap();
-        // The last-write time of the version the bytes came from, not the walk's (FEC1).
+        // The last-write time of the version the bytes came from, not the walk's.
         let times = (c.item.ctime, c.item.atime, c.mtime);
         let attrs = c.item.attrs;
         let mut name = rel.clone();

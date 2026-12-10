@@ -1,4 +1,4 @@
-//! The walk (SPEC section 2): the source's layout, decided once, then one tier at a time,
+//! The walk: the source's layout, decided once, then one tier at a time,
 //! every listing through `Source` on the reader thread (a failing disk gets no parallel reads).
 //! Sizes, times and attributes come from the listings; no file is opened for its metadata.
 //! Junctions, symlinks and mount points are never followed (but a profile's own folder
@@ -36,10 +36,10 @@ pub struct Found {
     pub targets: Vec<Option<Vec<u16>>>,
 }
 
-/// The code of an item whose path is not one the job ever joins onto its folder (IN-VibeRescue-1):
+/// The code of an item whose path is not one the job ever joins onto its folder:
 /// ERROR_INVALID_NAME.
 pub const BAD_NAME: u32 = 123;
-/// The code of a folder that leads back to one it is in (IN-VibeRescue-2): ERROR_CANT_RESOLVE_FILENAME,
+/// The code of a folder that leads back to one it is in: ERROR_CANT_RESOLVE_FILENAME,
 /// Windows' own for a loop of links.
 pub const LOOP: u32 = 1921;
 
@@ -58,7 +58,7 @@ pub fn for_good(code: u32) -> bool {
 
 impl Found {
     /// An item, or (its path not one the job joins) the same item refused for its name, with
-    /// nothing more of it (IN-VibeRescue-1).
+    /// nothing more of it.
     fn take(&mut self, it: Item, first: Option<(Why, u32)>, target: Option<Vec<u16>>) {
         if rel_ok(&it.rel) {
             self.push(it, first, target);
@@ -182,7 +182,7 @@ fn lowest(mask: u8) -> u8 {
 #[allow(clippy::too_many_arguments)]
 pub fn walk(src: &dyn Source, l: &Layout, tier: u8, from: &[u16], limit: Duration, g: &Guard, cache: &mut HashMap<Vec<u16>, Vec<Entry>>, stop: &dyn Fn() -> bool) -> Result<Found, Halt> {
     let mut out = Found { items: Vec::new(), first: Vec::new(), targets: Vec::new() };
-    // IN-VibeRescue-2: each folder on the stack with its place in `up`, the folders it is in as
+    // Each folder on the stack with its place in `up`, the folders it is in as
     // (file id, which volume: 0 the source's, then one number per link followed, whose target
     // may be another volume of the disk, its parent's place). A folder with the id of one it is
     // in, on the same volume, leads back up (a damaged index): it is refused, never listed.
@@ -229,7 +229,7 @@ pub fn walk(src: &dyn Source, l: &Layout, tier: u8, from: &[u16], limit: Duratio
                 // Never followed, except a profile's own folder redirected elsewhere on this disk
                 // (copied from there); one that lands inside the source says nothing (what it
                 // points at is copied at its own place); any other is listed, once, in the first
-                // tier that reaches it (RESCUE-4).
+                // tier that reaches it.
                 let (in_tier, first) = match class {
                     Class::Take(t) => (t == tier, t == tier),
                     Class::Descend(mask) => (mask & tiers::bit(tier) != 0, lowest(mask) == tier),

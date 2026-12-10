@@ -1,4 +1,4 @@
-//! Identity, not names (SPEC section 1): where a folder really lives. A local folder's volume comes
+//! Identity, not names: where a folder really lives. A local folder's volume comes
 //! from its handle's final path (`VOLUME_NAME_GUID`: a mount point, a junction, a subst or mapped
 //! drive all resolve), its disks from the volume's extents
 //! (`IOCTL_VOLUME_GET_VOLUME_DISK_EXTENTS` on the volume opened with no access). A share is
@@ -34,7 +34,7 @@ pub struct Local {
     pub fs: String,
 }
 
-/// The physical disks a volume lies on (sorted), or None when that cannot be proven (RESCUE-8):
+/// The physical disks a volume lies on (sorted), or None when that cannot be proven:
 /// its extents' disks, each asked for its bus. A plain disk is itself; a disk backed by a file
 /// (a mounted VHD or VHDX) is the disks of the volume that holds the file, as Windows tells
 /// (`GetStorageDependencyInformation`); a Storage Spaces disk, or a disk whose bus or backing
@@ -483,7 +483,7 @@ pub enum Verdict {
     /// Another disk (or another machine); warnings that do not stop it.
     Ok { warnings: Vec<String> },
     /// Nothing says they are the same disk, but nothing proves they are not (a virtual disk
-    /// Windows cannot trace, Storage Spaces): Start asks first (RESCUE-8).
+    /// Windows cannot trace, Storage Spaces): Start asks first.
     Unproven { warnings: Vec<String> },
     Refused(String),
 }
@@ -538,7 +538,7 @@ pub const UNPROVEN: &str = "Cannot prove these are different disks (a virtual di
 /// What Start asks then.
 pub const UNPROVEN_ASK: &str = "Windows cannot tell which physical disks the source and the destination are on. If the destination is on the failing disk itself, every file copied goes back onto it and can destroy what is left. Start only if you know the destination is on another physical disk.";
 
-/// What a Resume asks when the disks could be told apart at Start and cannot now (R-RESCUE-7).
+/// What a Resume asks when the disks could be told apart at Start and cannot now.
 pub const UNPROVEN_RESUME_ASK: &str = "Windows cannot tell any more which physical disks the source and the destination are on (it could when this rescue started: a disk that stopped describing itself, a dock reset). If the destination is on the failing disk itself, every file copied goes back onto it and can destroy what is left. Resume only if you know the destination is on another physical disk.";
 
 pub const SAME_DISK: &str = "The destination is on the same disk as the source. Pick a folder on another disk.";

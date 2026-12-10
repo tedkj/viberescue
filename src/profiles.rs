@@ -1,4 +1,4 @@
-//! What the Volume and Profile pickers offer (SPEC section 1): every local fixed or removable
+//! What the Volume and Profile pickers offer: every local fixed or removable
 //! volume with a letter (its label, size and its disk's model), and every `<volume>\Users\<name>`
 //! that holds `NTUSER.DAT` or cannot be listed (another user's, the usual case on a slaved
 //! disk). Read on a worker, through the same read-only source layer as a rescue (no shell, no
@@ -24,7 +24,7 @@ pub struct Vol {
     pub model: String,
     pub serial: String,
     /// It did not say what it is in time (a failing disk retrying its sectors): listed by its
-    /// letter alone, so the other drives are not held up by it (X15CON-2).
+    /// letter alone, so the other drives are not held up by it.
     pub silent: bool,
 }
 
@@ -109,7 +109,7 @@ pub fn disk_info(guid: &[u16]) -> (String, String, i32) {
     (model, s(d.SerialNumberOffset), d.BusType)
 }
 
-/// How long a drive may take to say what it is before it is listed as not answering (X15CON-2):
+/// How long a drive may take to say what it is before it is listed as not answering:
 /// the same limit each profile listing gets.
 pub const VOLUME_LIMIT: Duration = Duration::from_secs(10);
 
@@ -119,7 +119,7 @@ static ASKING: [AtomicBool; 26] = [const { AtomicBool::new(false) }; 26];
 
 /// Every local fixed or removable volume with a letter. Each drive is read on its own thread
 /// and all of them by one deadline: a failing disk that blocks in its volume calls is listed as
-/// not answering, and the healthy ones are listed as usual (X15CON-2).
+/// not answering, and the healthy ones are listed as usual.
 pub fn volumes() -> Vec<Vol> {
     // SAFETY: a plain call.
     let mask = unsafe { GetLogicalDrives() };

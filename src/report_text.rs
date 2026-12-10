@@ -20,12 +20,12 @@ pub const MADE_WITH: &str = "Made with VibeRescue {0}";
 pub const IN_PLAIN: &str = "In plain words";
 pub const SAVED_OF: &str = "We saved {0} of {1} files ({2}).";
 pub const NO_FILES: &str = "There were no files to save here.";
-/// FS5: no file found, but a folder could not be read (a `FOLDERS_UNREAD_*` line follows).
+/// No file found, but a folder could not be read (a `FOLDERS_UNREAD_*` line follows).
 pub const NO_FILES_FOUND: &str = "No files were found to save.";
-/// FS5: after the headline when any folder could not be read: the count above may be short.
+/// After the headline when any folder could not be read: the count above may be short.
 pub const UNREAD_HEAD_ONE: &str = "1 folder could not be read, so there may be more files than this, and they were not saved.";
 pub const UNREAD_HEAD_N: &str = "{0} folders could not be read, so there may be more files than this, and they were not saved.";
-/// FS5: on a tier's line; such a tier never reads "all saved".
+/// On a tier's line; such a tier never reads "all saved".
 pub const FOLDERS_UNREAD_ONE: &str = "1 folder could not be read: what was in it is unknown (see below).";
 pub const FOLDERS_UNREAD_N: &str = "{0} folders could not be read: what was in them is unknown (see below).";
 pub const TIER_ALL: &str = "{0}: all saved.";
@@ -79,7 +79,7 @@ pub const R_DEST: &str = "the destination refused it";
 pub const R_DEST_BAD: &str = "the destination did not store it correctly";
 pub const R_DENIED: &str = "access denied";
 pub const R_NOT_YET: &str = "not copied yet";
-/// A junction, symlink or mount point that leads out of the source (RESCUE-4).
+/// A junction, symlink or mount point that leads out of the source.
 pub const R_LINK: &str = "a link that was not followed: {0} -> {1}";
 pub const LINKS_ONE: &str = "1 link to another place was not followed (see below).";
 pub const LINKS_N: &str = "{0} links to other places were not followed (see below).";

@@ -1,4 +1,4 @@
-//! Another user's profile (SPEC sections 6 and 7): the admin step runs in a short-lived helper,
+//! Another user's profile: the admin step runs in a short-lived helper,
 //! the VibeLink pattern. The app never runs elevated. It creates a named pipe first
 //! (`\\.\pipe\viberescue-<128-bit random>`, one instance, first instance only, remote clients
 //! rejected, a DACL for the current user's SID and elevated Administrators, so a helper running
@@ -80,7 +80,7 @@ pub mod stage {
     pub const REQUEST: u8 = 3;
     /// The app's process could not be opened for handles.
     pub const PROCESS: u8 = 4;
-    /// Too many opens hung on the disk: the helper gives up (RESCUE-9).
+    /// Too many opens hung on the disk: the helper gives up.
     pub const STUCK: u8 = 5;
 }
 
@@ -484,7 +484,7 @@ mod sys {
         }
     }
 
-    /// The path the helper is started from: this exe's final path (VibeLink R-LINK-1: the
+    /// The path the helper is started from: this exe's final path (as in VibeLink: the
     /// elevated session has its own drive letters).
     pub fn launch_path() -> Option<Vec<u16>> {
         let exe = own_exe()?;
@@ -831,7 +831,7 @@ pub struct Tuning {
     /// Without a request or a ping for this long, the helper ends.
     pub idle: Duration,
     /// An open running longer than this is abandoned: cancelled, and its worker replaced so the
-    /// other requests go on (RESCUE-9).
+    /// other requests go on.
     pub hung: Duration,
     /// Abandoned opens still stuck on the disk: at this many the helper says it is stuck and ends
     /// (the threads it would need are bounded).
@@ -1108,13 +1108,13 @@ pub struct Session {
     root: Vec<u16>,
     root_final: Vec<u16>,
     root_ident: Ident,
-    /// The app read through a handle the helper opened since the last ping (RESCUE-3).
+    /// The app read through a handle the helper opened since the last ping.
     touched: AtomicBool,
-    /// Holds of a job busy without reading (a part read back): pinged as if read (R-RESCUE-2).
+    /// Holds of a job busy without reading (a part read back): pinged as if read.
     busy: AtomicU32,
     /// How often a reading app pings the helper (a third of its idle time).
     ping_ms: AtomicU64,
-    /// The helper said it gave up: too many of its opens hung on the disk (RESCUE-9).
+    /// The helper said it gave up: too many of its opens hung on the disk.
     stuck: AtomicBool,
     late_closed: AtomicU32,
     gap_ms: AtomicU64,
@@ -1138,7 +1138,7 @@ impl Session {
     }
 
     /// The job is busy without reading (a part read back from the destination, minutes for a big
-    /// one on USB): pinged as if it read, until the hold is dropped (R-RESCUE-2). A paused job
+    /// one on USB): pinged as if it read, until the hold is dropped. A paused job
     /// holds nothing.
     pub fn hold(self: &Arc<Self>) -> crate::source::Hold {
         struct Busy(Arc<Session>);
@@ -1229,7 +1229,7 @@ impl Session {
                     std::thread::sleep(Duration::from_millis(gap));
                 }
                 // Open hung. Its answer still to come is closed by the reader thread; one the
-                // reader already took is on its way here, and is closed here (RESCUE-14).
+                // reader already took is on its way here, and is closed here.
                 let waiting = self.pending.lock().unwrap_or_else(|e| e.into_inner()).remove(&id);
                 if waiting.is_none()
                     && let Ok(Ok(h)) = rx.recv()
