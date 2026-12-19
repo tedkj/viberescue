@@ -41,7 +41,8 @@ values (VibeCheckup does that).
 - **Keeps:** settings in `%APPDATA%\com.tedkj.viberescue` and each rescue's progress in
   `%LOCALAPPDATA%\com.tedkj.viberescue`. Run from a USB stick (or with a file named `portable`
   next to the exe) it keeps them in `VibeRescue-data` beside the exe instead, so it fits a field
-  kit. A rescue's records (the owner's name if you typed one, both disks, where it went, and for a
+  kit. The PC's own disk never counts as a stick: a copy on the disk that holds Windows or your
+  user folders is portable only with the `portable` file. A rescue's records (the owner's name if you typed one, both disks, where it went, and for a
   rescue that never finished its file list and log) stay there until you delete them. Each job
   record also keeps this PC's machine ID (Windows' MachineGuid), so a stick carried between PCs
   offers each PC only its own jobs.
