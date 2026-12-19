@@ -1494,11 +1494,12 @@ impl App {
         let tech = clean_max(ui.get_report_tech().as_str(), 200);
         let t2 = tech.clone();
         self.save_prefs(move |p| p.tech = t2.clone());
-        let (model, meta, running, dir) = {
+        let (model, meta, running, dir, src_root) = {
             let st = self.st.borrow();
             let Some(j) = st.job.as_ref() else { return };
-            (j.run.model.clone(), j.meta.clone(), j.ended.is_none(), j.root.clone())
+            (j.run.model.clone(), j.meta.clone(), j.ended.is_none(), j.root.clone(), j.src_root.clone())
         };
+        let world = self.svc.world.clone();
         let seq = {
             let mut st = self.st.borrow_mut();
             st.report_seq += 1;
@@ -1517,7 +1518,7 @@ impl App {
             Box::new(move |p| {
                 let r = match p {
                     None => Err(String::new()),
-                    Some(path) => write_report(&model, &meta, running, customer, tech, &path).map(|_| path),
+                    Some(path) => report_off_source(&*world, &src_root, meta.source.serial, &path).and_then(|_| write_report(&model, &meta, running, customer, tech, &path)).map(|_| path),
                 };
                 lock(&inbox).push(Msg::Report { seq, r });
                 wake();
@@ -2531,6 +2532,27 @@ fn prepare_resume(world: Arc<dyn World>, mut meta: Meta, dir: &Path, hwnd: isize
     meta.source.volume_guid = win::lossy(&vol);
     let kind = meta.kind;
     Ok(Ready { meta, kind, src_root: root, source, dest, slot, replay: Some(replay), note: Some("Resumed: every part found on the destination is checked against its hashes before it is trusted.".into()), lock })
+}
+
+/// What Save report answers for a folder on the source's disk.
+pub const REPORT_ON_SOURCE: &str = "that folder is on the disk being rescued, and nothing is ever written there. Pick a folder on another disk.";
+
+/// A report is never saved on the source's disk (on the dialog's thread, before anything is
+/// written): the folder picked is judged against the source by the test the destination gets
+/// (the same volume, inside each other, a physical disk in common). Disks Windows cannot tell
+/// apart are let through, as the job's own destination was. A source that does not answer now is
+/// still known by its volume serial.
+fn report_off_source(world: &dyn World, src_root: &[u16], src_serial: u64, path: &[u16]) -> Result<(), String> {
+    let mut folder = win::parent(path).to_vec();
+    if folder.last() == Some(&u16::from(b':')) {
+        folder.push(win::BACKSLASH);
+    }
+    let Ok(place) = world.place(&folder) else { return Ok(()) };
+    let same = match world.local(src_root) {
+        Ok(src) => matches!(pair(&src, &place), Verdict::Refused(_)),
+        Err(_) => matches!(&place, Place::Local(l) if src_serial != 0 && l.ident.serial == src_serial),
+    };
+    if same { Err(REPORT_ON_SOURCE.into()) } else { Ok(()) }
 }
 
 /// The report, built and written whole or not at all (on the dialog's thread).
