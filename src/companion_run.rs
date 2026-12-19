@@ -75,8 +75,8 @@
 //! job's lock taken (one held is `busy`), the source found again by its volume serial, root id
 //! and label and walked again, the destination walked again and its job folder found by its name
 //! and marker, every refusal judged again, the records replayed. A file the record says is done
-//! is skipped only when the destination holds it at its recorded name with its recorded size
-//! (looked at as itself); otherwise it is copied again (never over another name). The source is
+//! is skipped only when the destination still holds that very file (its identity, size and time;
+//! a file the window placed on its size, looked at as itself); otherwise it is copied again (never over another name). The source is
 //! never read to decide.
 //!
 //! PRIVATE DATA (the customer's): results and run files carry counts, sizes and the job's label;

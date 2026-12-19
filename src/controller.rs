@@ -1986,10 +1986,10 @@ impl App {
         ui.set_can_start(ready);
         let needs = st.source.as_ref().is_some_and(|s| s.check == Check::Denied || s.some_denied);
         ui.set_start_shield(needs);
-        // About's old blurb, where it matters: nothing is written to the source, and the prompt
-        // needs the signed-in user to be the administrator.
+        // About's old blurb, where it matters: nothing is written to the source, and there is one
+        // administrator prompt (a standard user can type an administrator's name and password there).
         ui.set_start_tip(s(if needs {
-            "Start the rescue (one administrator prompt: another user's files; run VibeRescue in an administrator's session). Nothing is ever written to the source."
+            "Start the rescue (one administrator prompt: another user's files). Nothing is ever written to the source."
         } else if ready {
             "Start the rescue: the important files first. Nothing is ever written to the source."
         } else {
