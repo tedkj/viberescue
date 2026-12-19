@@ -1575,22 +1575,26 @@ impl App {
                             Err(state::LockError::Other(_)) => None,
                         };
                         let (_, f, l) = state::paths(&dir, &m.id);
-                        // Each read up to its cap: one larger is damaged; one
-                        // that cannot be read now says nothing yet, as before. A pair kept aside
-                        // as .broken before is damaged for good.
-                        let read = |p: &Path, cap: u64| match state::read_capped(p, cap) {
-                            Err(state::Bad::Unreadable(_)) => Ok(Vec::new()),
-                            Err(state::Bad::Garbled(e)) => Err(e),
+                        // Each read up to its cap: one larger is damaged; one that is not there is
+                        // empty; one that cannot be read right now (`None`) is no verdict on
+                        // the job, which is left as it is. A pair kept aside as .broken before
+                        // is damaged for good.
+                        let read = |p: &Path, cap: u64| match state::read_record(p, cap) {
+                            Err(state::Bad::Unreadable(_)) => Err(None),
+                            Err(state::Bad::Garbled(e)) => Err(Some(e)),
                             Ok(b) => Ok(b),
                         };
-                        let replayed = if state::has_broken(&dir, &m.id) { Err("kept aside".to_string()) } else { read(f.as_path(), state::FILES_CAP).and_then(|files| Ok((files, read(l.as_path(), state::LOG_CAP)?))).and_then(|(files, log)| state::replay(&files, &log)) };
+                        let replayed = if state::has_broken(&dir, &m.id) { Err(Some("kept aside".to_string())) } else { read(f.as_path(), state::FILES_CAP).and_then(|files| Ok((files, read(l.as_path(), state::LOG_CAP)?))).and_then(|(files, log)| state::replay(&files, &log).map_err(Some)) };
                         match replayed {
+                            Err(None) => {
+                                notes.push(format!("The file list or log of rescue {} cannot be read right now: the rescue is offered once they can be read (start VibeRescue again).", m.short()));
+                            }
                             Ok(r) => {
                                 let total = r.items.iter().filter(|i| i.kind.is_file()).count() as u64;
                                 let done = r.items.iter().zip(&r.outcomes).filter(|(i, o)| i.kind.is_file() && o.as_ref().is_some_and(|o| o.is_final())).count() as u64;
                                 offers.push(Offer { meta: m, done, files: total, lock });
                             }
-                            Err(_) => {
+                            Err(Some(_)) => {
                                 // It can never be resumed, so it ends here; its records go
                                 // once that is on disk, or are kept aside till then.
                                 let short = m.short().to_string();
@@ -2507,12 +2511,12 @@ fn prepare_resume(world: Arc<dyn World>, mut meta: Meta, dir: &Path, hwnd: isize
         state::Bad::Unreadable(e) => e,
         state::Bad::Garbled(e) => format!("The rescue's state is damaged ({e}): it cannot be resumed."),
     });
-    let log_bytes = match state::read_capped(&log, state::LOG_CAP) {
-        Err(state::Bad::Unreadable(_)) => Vec::new(),
-        r => r.map_err(|b| match b {
-            state::Bad::Garbled(e) | state::Bad::Unreadable(e) => format!("The rescue's state is damaged ({e}): it cannot be resumed."),
-        })?,
-    };
+    // A log that is not there is empty. One that cannot be read right now is never taken for
+    // empty: the job would start from nothing, with its log cut and every file copied again.
+    let log_bytes = state::read_record(&log, state::LOG_CAP).map_err(|b| match b {
+        state::Bad::Unreadable(e) => format!("The rescue's log cannot be read right now ({e}), so it was not resumed and nothing was changed. Start VibeRescue again to resume."),
+        state::Bad::Garbled(e) => format!("The rescue's state is damaged ({e}): it cannot be resumed."),
+    })?;
     let replay = state::replay(&capped(files.as_path(), state::FILES_CAP)?, &log_bytes).map_err(|e| format!("The rescue's state is damaged ({e}): it cannot be resumed."))?;
     let slot: Option<Slot> = if meta.helper {
         match world.start_helper(&root, hwnd, &AtomicBool::new(false)) {

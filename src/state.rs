@@ -294,6 +294,17 @@ pub fn read_capped(path: &Path, cap: u64) -> Result<Vec<u8>, Bad> {
     }
 }
 
+/// A job's file list or log for a replay: one that is not there is empty (nothing was written
+/// yet). Any other failure to open or read it is `Bad::Unreadable`, never an empty file: a list
+/// or log that only cannot be read right now (held by another program, a stick's hiccup) must
+/// not be replayed as if the job had done nothing.
+pub fn read_record(path: &Path, cap: u64) -> Result<Vec<u8>, Bad> {
+    match std::fs::symlink_metadata(path) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
+        _ => read_capped(path, cap),
+    }
+}
+
 pub fn read_meta(path: &Path) -> Result<Meta, Bad> {
     let b = read_capped(path, META_CAP)?;
     match serde_json::from_slice::<Meta>(&b) {
