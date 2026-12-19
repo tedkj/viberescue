@@ -184,8 +184,9 @@ pub fn strip_verbatim(units: &[u16]) -> PathBuf {
     }
 }
 
-/// The mode for an exe at `exe` (its final path). A `VibeRescue-data` that is a link makes the
-/// copy read-only: nothing is written through it.
+/// The mode for an exe at `exe` (its final path). A `VibeRescue-data` that is a link, or whose
+/// `config` or `local` folder is one, makes the copy read-only: settings stay in memory, no job
+/// is kept, and nothing is read, written, renamed or deleted through the link.
 pub fn detect(exe: &Path) -> Mode {
     let Some(dir) = exe.parent().map(Path::to_path_buf) else { return Mode::Installed };
     if !(has_marker(&dir) || on_removable(exe)) {
@@ -215,15 +216,17 @@ pub fn make_data_root(dir: &Path) -> std::io::Result<()> {
     }
 }
 
-/// Whether `<dir>\VibeRescue-data` is a link (a junction or a symbolic link). The shared library
-/// takes no link from the data folder down, but this one sits above it, where the library goes
-/// through a junction to a local disk (a profile moved by one works): so the window and the
-/// command line refuse such a link themselves, or anyone holding the stick could send their
-/// writes into another folder.
+/// Whether `<dir>\VibeRescue-data`, or its `config` or `local` folder right below it, is a link
+/// (a junction or a symbolic link). The shared library takes no link from the data folder down,
+/// but `VibeRescue-data` sits above it, where the library goes through a junction to a local
+/// disk (a profile moved by one works), and the window reads and writes its two folders by
+/// path: so the window and the command line refuse such a link themselves, or anyone holding
+/// the stick could send their reads, writes and deletes into another folder.
 pub fn data_root_is_link(dir: &Path) -> bool {
     use std::os::windows::fs::MetadataExt;
     const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
-    std::fs::symlink_metadata(dir.join(DATA)).is_ok_and(|m| m.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0)
+    let data = dir.join(DATA);
+    [data.join("config"), data.join("local"), data].iter().any(|p| std::fs::symlink_metadata(p).is_ok_and(|m| m.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0))
 }
 
 /// What a customer's job file (`rescue-<id>.json`) holds, for people (all of it). The

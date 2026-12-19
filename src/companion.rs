@@ -569,11 +569,21 @@ impl Folders {
     pub fn make_data_root(&self) -> Result<(), Failure> {
         if let Some(dir) = &self.portable {
             let _ = crate::portable::make_data_root(dir);
-            if crate::portable::data_root_is_link(dir) {
-                return Err(Failure::refused("VibeRescue-data beside the exe leads elsewhere through a link, which the command line never follows, so nothing was done.", "link"));
+            if self.data_link() {
+                return Err(Self::link_refusal());
             }
         }
         Ok(())
+    }
+
+    /// A portable copy whose `VibeRescue-data`, or the `config` or `local` folder in it, is a
+    /// link: no command reads, writes or deletes anything there (`execute` asks first of all).
+    pub fn data_link(&self) -> bool {
+        self.portable.as_deref().is_some_and(crate::portable::data_root_is_link)
+    }
+
+    fn link_refusal() -> Failure {
+        Failure::refused("VibeRescue-data beside the exe leads elsewhere through a link, which the command line never follows, so nothing was done.", "link")
     }
 }
 
@@ -1811,9 +1821,13 @@ pub fn execute(args: &[OsString], s: &Services) -> (String, i32) {
     }
     // check keeps its locks and jobs reads the window's jobs, both in the jobs folder.
     let state_off_pc = !guard::on_this_pc(&s.folders.state);
+    // A portable copy's data folder that is a link is never gone through: not by the reads here,
+    // not by the pruning below, not by any command (refused in the match, before its first step).
+    let data_link = s.folders.data_link();
     // No output ever lands on the source's disk: judged before anything is written.
     if !s.dev_home_required
         && !state_off_pc
+        && !data_link
         && let Some(refused) = output_on_source(args, s)
     {
         return refused;
@@ -1852,7 +1866,7 @@ pub fn execute(args: &[OsString], s: &Services) -> (String, i32) {
         let admin = reads && !s.dev_home_required && !state_off_pc && admin_reads(s);
         // Every elevated command prunes the administrators' record (bindings of checks gone or
         // expired, the oldest past the cap).
-        if !matches!(l, Line::Other) && !s.dev_home_required && !state_off_pc && elevated_shell(s) {
+        if !matches!(l, Line::Other) && !s.dev_home_required && !state_off_pc && !data_link && elevated_shell(s) {
             crate::companion_run::prune_store(s);
         }
         match l {
@@ -1861,6 +1875,9 @@ pub fn execute(args: &[OsString], s: &Services) -> (String, i32) {
             _ if s.dev_home_required => Outcome::fail(Failure::refused("This build is for live checks only and needs its dev home, so nothing was read or written.", "dev_home")),
             _ if state_off_pc && !matches!(l, Line::Sources { .. }) => Outcome::fail(Failure::refused("VibeRescue's own folder is not on this PC (this user's profile is kept on a server), so nothing was read or written there.", PROFILE_OFF_PC)),
             Line::Sources { private } => sources(private, s, call),
+            // Every other command reads or writes the jobs folder (the orphan prune alone deletes
+            // there): none of it through a link.
+            _ if data_link => Outcome::fail(Folders::link_refusal()),
             Line::Check { source, to, max, private, disks_differ } => {
                 crate::companion_run::prune_orphans(&s.folders.state);
                 check(&source, &to, CheckWant { max, private, disks_differ, admin }, s, call)
