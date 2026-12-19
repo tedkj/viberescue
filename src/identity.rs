@@ -402,6 +402,25 @@ fn volume_by_serial(serial: u64) -> Option<Vec<u16>> {
     volumes().into_iter().find(|g| win::open_meta(g).ok().and_then(|h| win::handle_ident(&h)).is_some_and(|id| id.serial == serial && serial != 0))
 }
 
+/// Every local volume with its serial (0: it did not say).
+fn volume_serials() -> Vec<(Vec<u16>, u64)> {
+    volumes()
+        .into_iter()
+        .map(|g| {
+            let serial = win::open_meta(&g).ok().and_then(|h| win::handle_ident(&h)).map_or(0, |id| id.serial);
+            (g, serial)
+        })
+        .collect()
+}
+
+/// The local volume whose serial a share reports: a share this PC serves, whatever name led to
+/// it. The low 32 bits count too (a server that gives only the 32-bit serial gives the low half
+/// of a local volume's 64-bit one): a near match is taken for this PC, the safe side. A serial
+/// of 0 says nothing.
+pub fn served_volume(serial: u64, local: &[(Vec<u16>, u64)]) -> Option<Vec<u16>> {
+    local.iter().find(|(_, s)| serial != 0 && *s != 0 && (*s == serial || *s as u32 == serial as u32)).map(|(g, _)| g.clone())
+}
+
 /// Every volume's GUID path (`\\?\Volume{…}\`).
 pub fn volumes() -> Vec<Vec<u16>> {
     let mut out = Vec::new();
@@ -471,7 +490,19 @@ pub fn place_of(path: &[u16]) -> Result<Place, String> {
             let disks = disks_of(&guid);
             return Ok(Place::Local(Local { final_path: guid.clone(), guid, ident: id, disks, fs: fs_of(h.0) }));
         }
-        let fs = win::open_meta(&win::verbatim(&plain)).map(|h| fs_of(h.0)).unwrap_or_default();
+        // A name that is not this PC's can still lead to a share this PC serves (a DFS
+        // namespace, a name the lookup does not know): the share then reports the serial of one
+        // of this PC's own volumes, and it is judged as that volume, so the source's own disk
+        // reached that way is the same disk. The command line judges a share the same way.
+        let h = win::open_meta(&win::verbatim(&plain));
+        if let Ok(h) = &h
+            && let Some(id) = win::handle_ident(h)
+            && let Some(guid) = served_volume(id.serial, &volume_serials())
+        {
+            let disks = disks_of(&guid);
+            return Ok(Place::Local(Local { final_path: guid.clone(), guid, ident: id, disks, fs: fs_of(h.0) }));
+        }
+        let fs = h.map(|h| fs_of(h.0)).unwrap_or_default();
         return Ok(Place::Remote { unc: plain, fs });
     }
     local_place(&plain).map(Place::Local).map_err(crate::host::error_text)
