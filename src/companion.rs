@@ -2837,7 +2837,9 @@ pub struct TierSize {
 impl TierSize {
     /// A walk's items into counts: every file the window counts (on this disk, cloud-only and
     /// encrypted alike), what the rescue copies (files on this disk), and the rest by kind.
-    pub fn of(tier: u8, found: &walk::Found) -> TierSize {
+    /// `unread` holds the folders earlier tiers could not list: one several tiers pass through
+    /// (Users, a profile) fails in each of their walks, and is counted once.
+    pub fn of(tier: u8, found: &walk::Found, unread: &mut std::collections::HashSet<Vec<u16>>) -> TierSize {
         let mut t = TierSize { tier, ..TierSize::default() };
         for (it, first) in found.items.iter().zip(&found.first) {
             if it.kind.is_file() {
@@ -2851,6 +2853,7 @@ impl TierSize {
                 ItemKind::Efs => t.encrypted += 1,
                 ItemKind::Cache => t.caches += 1,
                 ItemKind::OnlineFolder => t.online_folders += 1,
+                ItemKind::Folder if !unread.insert(it.rel.clone()) => {}
                 ItemKind::Folder => {
                     t.folders_unread += 1;
                     if matches!(first, Some((Why::Denied, _))) {
@@ -3739,6 +3742,7 @@ fn size_of(world: &dyn World, f: &SrcFacts, deadline: Instant, limit: Duration, 
     };
     let mut cache: HashMap<Vec<u16>, Vec<crate::source::Entry>> = HashMap::new();
     let mut out = Size { state: "counted", ..Size::default() };
+    let mut unread = std::collections::HashSet::new();
     let not_followed = |b: &Bounded| b.refused.lock().unwrap_or_else(|e| e.into_inner()).len() as u64;
     for &t in crate::tiers::order(layout.kind) {
         let before = (seen.folders.load(Ordering::Relaxed), seen.files.load(Ordering::Relaxed), seen.bytes.load(Ordering::Relaxed));
@@ -3750,7 +3754,7 @@ fn size_of(world: &dyn World, f: &SrcFacts, deadline: Instant, limit: Duration, 
             return out;
         }
         match walk::walk(&bounded, &layout, t, &[], limit, g, &mut cache, &late) {
-            Ok(found) => out.tiers.push(TierSize::of(t, &found)),
+            Ok(found) => out.tiers.push(TierSize::of(t, &found, &mut unread)),
             Err(Halt::Stop) => {
                 out.state = "time_limit";
                 out.cut_tier = Some(t);

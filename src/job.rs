@@ -260,8 +260,14 @@ impl Model {
     /// What the job never saw into, over all tiers: (folders that could not be read, links not
     /// followed). Neither is a file, so `not` does not count them; with either, "all saved"
     /// would say more than is known.
+    ///
+    /// A folder several tiers pass through (Users, a profile, AppData's way to the mail stores)
+    /// has an item in each of them, so that each tier tries it again and none of them says "all
+    /// saved"; here it is the one folder it is.
     pub fn unseen(&self) -> (u64, u64) {
-        self.tiers.iter().fold((0, 0), |(f, l), t| (f + t.folders_unread, l + t.links))
+        let mut seen = std::collections::HashSet::new();
+        let folders = self.items.iter().zip(&self.out).filter(|(it, o)| !it.kind.is_file() && matches!(o, Some(Outcome::Not { why, .. }) if *why != Why::Cache) && seen.insert(&it.rel)).count() as u64;
+        (folders, self.tiers.iter().map(|t| t.links).sum())
     }
 
     /// Items walked; their ids are their places in `items`.

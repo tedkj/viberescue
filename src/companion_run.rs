@@ -1894,7 +1894,10 @@ fn pause_word(p: Pause, dest: &HeldDest) -> &'static str {
 
 /// The counts of a job's model now.
 fn now_of(m: &crate::job::Model, job: &str, label: &str) -> Now {
-    let needs_admin = m.out.iter().filter(|o| matches!(o, Some(ItemOutcome::Not { why: Why::Denied, .. }) | Some(ItemOutcome::Deferred { why: Why::Denied, .. }))).count() as u64;
+    // A denied folder several tiers pass through has an item in each of them: counted once.
+    let mut denied = std::collections::HashSet::new();
+    let needs_admin = m.items.iter().zip(&m.out).filter(|(it, o)| matches!(o, Some(ItemOutcome::Not { why: Why::Denied, .. }) | Some(ItemOutcome::Deferred { why: Why::Denied, .. })) && (it.kind.is_file() || denied.insert(&it.rel))).count() as u64;
+    let unseen = m.unseen();
     let current = m.current.and_then(|(id, _)| m.items.get(id as usize)).map(|it| win::lossy(&it.rel)).map(|s| s.chars().filter(|c| *c >= ' ').take(CURRENT_CAP).collect());
     Now {
         job: Some(job.to_string()),
@@ -1908,8 +1911,8 @@ fn now_of(m: &crate::job::Model, job: &str, label: &str) -> Now {
         deferred: m.deferred,
         not_copied: m.not,
         needs_admin,
-        folders_unread: m.unseen().0,
-        links: m.unseen().1,
+        folders_unread: unseen.0,
+        links: unseen.1,
         bytes_total: m.bytes_total,
         bytes_done: m.bytes_done,
         bytes_written: m.bytes_written,

@@ -60,6 +60,9 @@ pub struct Facts {
     /// OneDrive only, still left for pass 2): what is in them is unknown, so that tier is never
     /// "all saved".
     pub folders_unread: std::collections::BTreeMap<u8, u64>,
+    /// How many folders that is: one several tiers pass through (Users, a profile) is in each of
+    /// their counts, and is one folder.
+    pub folders_unread_all: u64,
     pub rows: Vec<Row>,
     pub caches: Vec<Vec<u16>>,
     /// Copies with a note (times not set, a sidecar left).
@@ -77,6 +80,7 @@ pub fn facts(m: &Model, meta: &Meta, running: bool) -> Facts {
     let mut caches = Vec::new();
     let mut online = 0;
     let mut folders_unread = std::collections::BTreeMap::new();
+    let mut unread_seen = std::collections::HashSet::new();
     for (it, o) in m.items.iter().zip(&m.out) {
         let folder = !it.kind.is_file();
         // A folder whose listing never came (whatever the reason, and while it waits for
@@ -84,6 +88,10 @@ pub fn facts(m: &Model, meta: &Meta, running: bool) -> Facts {
         // on their own.
         if folder && !matches!(it.kind, Kind::Cache | Kind::Link) && !matches!(o, Some(Outcome::Listed) | Some(Outcome::Done { .. })) {
             *folders_unread.entry(it.tier).or_insert(0u64) += 1;
+            // Each tier that passes through it counts it; the headline and the table name it once.
+            if !unread_seen.insert(&it.rel) {
+                continue;
+            }
         }
         let row = |why: RowWhy, code: u32, bad: Vec<Range>, skipped: Vec<Range>, pass: u8| Row { rel: it.rel.clone(), size: it.size, folder, why, code, bad, skipped, pass, target: None };
         match o {
@@ -123,6 +131,7 @@ pub fn facts(m: &Model, meta: &Meta, running: bool) -> Facts {
         online,
         tiers: m.tiers.clone(),
         folders_unread,
+        folders_unread_all: unread_seen.len() as u64,
         rows,
         caches,
         notes: m.notes.iter().filter_map(|(id, n)| m.items.get(*id as usize).map(|it| (it.rel.clone(), *n))).collect(),
@@ -332,7 +341,7 @@ pub fn html(f: &Facts) -> String {
     // In plain words.
     h.push_str(&format!("<h2>{}</h2>\n", esc(rt::IN_PLAIN)));
     // A folder that could not be read is never hidden behind "all saved" or a bare 100%.
-    let unread: u64 = f.folders_unread.values().sum();
+    let unread = f.folders_unread_all;
     let mut lead = if f.files == 0 && unread > 0 {
         rt::NO_FILES_FOUND.to_string()
     } else if f.files == 0 {
