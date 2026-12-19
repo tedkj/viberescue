@@ -1585,7 +1585,19 @@ impl App {
                             Err(state::Bad::Garbled(e)) => Err(Some(e)),
                             Ok(b) => Ok(b),
                         };
-                        let replayed = if state::has_broken(&dir, &m.id) { Err(Some("kept aside".to_string())) } else { read(f.as_path(), state::FILES_CAP).and_then(|files| Ok((files, read(l.as_path(), state::LOG_CAP)?))).and_then(|(files, log)| state::replay(&files, &log).map_err(Some)) };
+                        let replayed = if state::has_broken(&dir, &m.id) {
+                            Err(Some("kept aside".to_string()))
+                        } else {
+                            read(f.as_path(), state::FILES_CAP)
+                                .and_then(|files| match read(l.as_path(), state::LOG_CAP) {
+                                    Ok(log) => Ok((files, log)),
+                                    // The log cannot be read right now: a list that does not
+                                    // replay by itself is damaged all the same.
+                                    Err(None) => Err(state::replay(&files, &[]).err()),
+                                    Err(e) => Err(e),
+                                })
+                                .and_then(|(files, log)| state::replay(&files, &log).map_err(Some))
+                        };
                         match replayed {
                             Err(None) => {
                                 notes.push(format!("The file list or log of rescue {} cannot be read right now: the rescue is offered once they can be read (start VibeRescue again).", m.short()));
