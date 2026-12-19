@@ -4136,7 +4136,7 @@ fn job_rows(folder: &Checked, names: &[String], pc: &str, private: bool, elevate
             Some("ended")
         } else if !this_pc {
             Some("other_pc")
-        } else if broken || progress_state != "counted" {
+        } else if records_stop_resume(broken, progress_state) {
             Some("records")
         } else if in_use != "no" {
             Some("may_be_open")
@@ -4184,6 +4184,13 @@ fn job_rows(folder: &Checked, names: &[String], pc: &str, private: bool, elevate
         out.push(JobRow { created: m.created_ms, value: v, unfinished, resumable, usable: true });
     }
     out
+}
+
+/// Whether an unfinished job's records keep it from being resumed: kept aside as broken, missing,
+/// damaged or unreadable. Records only too big for `jobs` to count (its caps are far below the
+/// window's and `resume`'s) do not: the window offers such a job and `resume` takes it.
+fn records_stop_resume(broken: bool, progress_state: &str) -> bool {
+    broken || !matches!(progress_state, "counted" | "too_big")
 }
 
 /// An unfinished job's progress from its records, replayed as the window replays them
