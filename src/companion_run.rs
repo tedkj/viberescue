@@ -1237,6 +1237,10 @@ pub struct HeldSource {
     /// ids are the handles' ids and whose open handle is the truth for size and time.
     ntfs: bool,
     followed: Mutex<HashMap<Vec<u16>, Arc<win::Handle>>>,
+    /// The layout's profiles, once the engine knows them (`Source::layout_known`): a resumed job
+    /// does not walk a tier again, so a profile's own folder link the first run followed is met
+    /// first on the way to a file, and judged there by the walk's rule.
+    profiles: Mutex<Vec<Vec<u16>>>,
     profiles_seen: AtomicBool,
     pub foreign_denied: AtomicBool,
     /// `--skip-denied` given: files are read past another user's profile met. Without it, once
@@ -1273,7 +1277,7 @@ impl HeldSource {
         let real = crate::source::Real::new(root.clone(), None).map_err(not)?;
         let letters = crate::source::letters_for(&root);
         let ntfs = ntfs.unwrap_or_else(|| volume_facts(&h).0.eq_ignore_ascii_case("NTFS"));
-        Ok(HeldSource { root: h, root_path: root, real, letters, walked: Mutex::default(), listed_dirs: Mutex::default(), ntfs, followed: Mutex::default(), profiles_seen: AtomicBool::new(false), foreign_denied: AtomicBool::new(false), skip_denied: AtomicBool::new(false) })
+        Ok(HeldSource { root: h, root_path: root, real, letters, walked: Mutex::default(), listed_dirs: Mutex::default(), ntfs, followed: Mutex::default(), profiles: Mutex::default(), profiles_seen: AtomicBool::new(false), foreign_denied: AtomicBool::new(false), skip_denied: AtomicBool::new(false) })
     }
 
     fn raw(&self, s: &Step) -> HANDLE {
@@ -1312,6 +1316,22 @@ impl HeldSource {
             let root = self.raw(&at);
             let (h, _) = self.timed(limit, g, || nt_open(root, part, crate::source::FOLDER_ACCESS, SHARE_ALL, FILE_OPEN, FILE_DIRECTORY_FILE | FILE_OPEN_REPARSE_POINT | FILE_SYNCHRONOUS_IO_NONALERT | FILE_OPEN_FOR_BACKUP_INTENT))?;
             match attrs_of(&h) {
+                // A profile's own top-level folder that is a link (a resumed job meets it here
+                // first): judged once by the walk's rule (`link`, `may_follow`), and entered at
+                // its held target when that follows it. A link where this run listed something
+                // else, and any other link, is refused.
+                Some((a, t)) if a & REPARSE != 0 && t & 0x2000_0000 != 0 && self.profiles.lock().unwrap_or_else(|e| e.into_inner()).iter().any(|p| win::parent(&prefix) == p.as_slice()) => {
+                    let as_listed = !(self.ntfs && self.listed_id(&prefix).is_some_and(|want| win::handle_ident(&h).is_none_or(|i| i.id64() != want)));
+                    drop(h);
+                    let held = if as_listed { self.link(&prefix, true, limit, g).filter(|k| k.follow).and_then(|_| self.followed.lock().unwrap_or_else(|e| e.into_inner()).get(&prefix).cloned()) } else { None };
+                    match held {
+                        Some(target) => {
+                            at = Step::Shared(target);
+                            continue;
+                        }
+                        None => return Err(Fail::Os(LINK_MET)),
+                    }
+                }
                 Some((a, _)) if a & REPARSE != 0 => return Err(Fail::Os(LINK_MET)),
                 Some((a, _)) if a & DIRECTORY == 0 => return Err(Fail::Os(ERROR_DIRECTORY)),
                 Some(_) => {}
@@ -1452,6 +1472,10 @@ impl Source for HeldSource {
 
     fn root_answers(&self, g: &Guard) -> crate::source::Answer {
         self.real.root_answers(g)
+    }
+
+    fn layout_known(&self, profiles: &[Vec<u16>]) {
+        *self.profiles.lock().unwrap_or_else(|e| e.into_inner()) = profiles.to_vec();
     }
 
     fn link(&self, rel: &[u16], profile_folder: bool, limit: Duration, g: &Guard) -> Option<crate::source::Link> {
