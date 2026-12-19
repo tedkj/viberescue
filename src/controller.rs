@@ -2497,7 +2497,13 @@ pub(crate) fn check_dest_again(world: &dyn World, meta: &Meta, dest: &dyn crate:
     let place = w.op(|| world.place(&root)).map_err(|e| format!("The destination does not answer ({e}): reconnect it and press Resume."))?;
     let d = &meta.dest;
     let same = match &place {
-        Place::Local(l) => d.unc.is_empty() && (d.serial == 0 || l.ident.serial == d.serial) && (d.guid.is_empty() || win::lossy(&l.guid).eq_ignore_ascii_case(&d.guid)),
+        Place::Local(l) => {
+            (d.unc.is_empty() && (d.serial == 0 || l.ident.serial == d.serial) && (d.guid.is_empty() || win::lossy(&l.guid).eq_ignore_ascii_case(&d.guid)))
+                // A share saved as another machine's (its UNC path, no volume), as 0.2.5 saved a
+                // share by a name that is not this PC's, now judged as one of this PC's volumes:
+                // still the job's, proven by its marker below; the pair check still refuses one disk.
+                || (!d.unc.is_empty() && d.serial == 0 && d.guid.is_empty())
+        }
         Place::Remote { unc, .. } => d.serial == 0 && d.guid.is_empty() && (d.unc.is_empty() || win::lossy(unc).eq_ignore_ascii_case(&d.unc)),
     };
     if !same {
