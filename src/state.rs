@@ -508,6 +508,22 @@ pub fn replay(files: &[u8], log: &[u8]) -> Result<Replay, String> {
             r.outcomes[id as usize] = Some(Outcome::Listed);
         }
     }
+    // Everything that is not a plain file gets its answer as its walk is kept, one log line each
+    // after the batch is on disk. A hard end in between (the window closed, the power lost)
+    // leaves such an item in the list with no answer, and nothing would ever give it one: a
+    // folder the first listing could not read would never be listed again. So each gets the
+    // answer its walk gave it: a folder is left for pass 2 to list.
+    let pass = if r.pass2 { 2 } else { 1 };
+    for (it, o) in r.items.iter().zip(r.outcomes.iter_mut()).filter(|(_, o)| o.is_none()) {
+        *o = match it.kind {
+            Kind::File => None,
+            Kind::OnlineOnly | Kind::OnlineFolder => Some(Outcome::Not { why: Why::Online, code: 0, pass }),
+            Kind::Efs => Some(Outcome::Not { why: Why::Efs, code: 0, pass }),
+            Kind::Cache => Some(Outcome::Not { why: Why::Cache, code: 0, pass }),
+            Kind::Link => Some(Outcome::Link(Box::default())),
+            Kind::Folder => Some(Outcome::Deferred { have: 0, why: Why::FolderUnread, code: 0 }),
+        };
+    }
     // An item whose path the job never joins onto its folder (a files list on
     // a stick, damaged or edited: `..`, a stream, a NUL) is refused for its name, whatever the
     // log says: never written, never walked again.
