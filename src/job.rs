@@ -257,6 +257,13 @@ impl Model {
         self.tiers.iter().find(|c| c.tier == t)
     }
 
+    /// What the job never saw into, over all tiers: (folders that could not be read, links not
+    /// followed). Neither is a file, so `not` does not count them; with either, "all saved"
+    /// would say more than is known.
+    pub fn unseen(&self) -> (u64, u64) {
+        self.tiers.iter().fold((0, 0), |(f, l), t| (f + t.folders_unread, l + t.links))
+    }
+
     /// Items walked; their ids are their places in `items`.
     pub fn add(&mut self, items: Vec<Item>) -> std::ops::Range<u32> {
         let first = self.items.len() as u32;
@@ -350,6 +357,18 @@ impl Model {
     /// Ids of `tier`'s items in copy order (their ids: a tier's items are added sorted).
     pub fn ids_of(&self, tier: u8) -> Vec<u32> {
         self.items.iter().enumerate().filter(|(_, it)| it.tier == tier).map(|(i, _)| i as u32).collect()
+    }
+}
+
+/// What `Model::unseen` counted, for people: empty when both are 0, else one sentence, said
+/// the same by the window's end toast and the command line's summaries.
+pub fn unseen_text(folders: u64, links: u64) -> String {
+    let n = |v: u64, one: &str, many: &str| format!("{} {}", crate::fmt::count(v), if v == 1 { one } else { many });
+    match (folders, links) {
+        (0, 0) => String::new(),
+        (f, 0) => format!("{} could not be read, so there may be more files.", n(f, "folder", "folders")),
+        (0, l) => format!("{} to other places {} not followed.", n(l, "link", "links"), if l == 1 { "was" } else { "were" }),
+        (f, l) => format!("{} could not be read, so there may be more files, and {} to other places {} not followed.", n(f, "folder", "folders"), n(l, "link", "links"), if l == 1 { "was" } else { "were" }),
     }
 }
 

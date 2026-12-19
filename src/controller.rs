@@ -1219,15 +1219,19 @@ impl App {
                         s.close();
                     }
                     let m = j.run.model.lock();
-                    (m.done, m.files, m.partly, m.not)
+                    (m.done, m.files, m.partly, m.not, m.unseen())
                 };
                 self.tick.stop();
                 let t = if stopped {
                     format!("Stopped: {} of {} files saved. Save report… lists what was not copied.", fmt::count(done.0), fmt::count(done.1))
-                } else if done.2 + done.3 == 0 {
+                } else if done.2 + done.3 == 0 && done.4 == (0, 0) {
                     format!("Rescue finished: all {} files saved and verified.", fmt::count(done.1))
                 } else {
-                    format!("Rescue finished: {} of {} files saved, {} partly, {} not copied. Save report… says which and why.", fmt::count(done.0), fmt::count(done.1), fmt::count(done.2), fmt::count(done.3))
+                    // A folder that could not be read or a link not followed is no file: said
+                    // here too, never behind "all saved".
+                    let unseen = crate::job::unseen_text(done.4.0, done.4.1);
+                    let space = if unseen.is_empty() { "" } else { " " };
+                    format!("Rescue finished: {} of {} files saved, {} partly, {} not copied.{space}{unseen} Save report… says which and why.", fmt::count(done.0), fmt::count(done.1), fmt::count(done.2), fmt::count(done.3))
                 };
                 self.toast(&t, if stopped { ToastKind::Info } else { ToastKind::Ok }, None);
                 // Ted, 2026-10-29: keep or delete the customer's job file, asked as it is on disk.
@@ -2025,7 +2029,10 @@ impl App {
                 if t.folders_unread > 0 {
                     line.push_str(&format!(" · {} folder{} not read", t.folders_unread, if t.folders_unread == 1 { "" } else { "s" }));
                 }
-                let state = if t.finished() { if t.partly + t.not + t.folders_unread == 0 { 1 } else { 3 } } else { 0 };
+                if t.links > 0 {
+                    line.push_str(&format!(" · {} link{} not followed", t.links, if t.links == 1 { "" } else { "s" }));
+                }
+                let state = if t.finished() { if t.partly + t.not + t.folders_unread + t.links == 0 { 1 } else { 3 } } else { 0 };
                 TierRow { name: s(crate::tiers::tier_name(t.tier)), line: s(line), progress: if t.files == 0 { if t.walked { 1.0 } else { 0.0 } } else { answered as f32 / t.files as f32 }, state, current: j.ended.is_none() && m.tier == t.tier }
             })
             .collect();

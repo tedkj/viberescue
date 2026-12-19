@@ -1842,6 +1842,10 @@ pub struct Now {
     pub deferred: u64,
     pub not_copied: u64,
     pub needs_admin: u64,
+    /// Folders that could not be read (their files are unknown) and links not followed: neither
+    /// is in `not_copied`, which counts files.
+    pub folders_unread: u64,
+    pub links: u64,
     pub bytes_total: u64,
     pub bytes_done: u64,
     pub bytes_written: u64,
@@ -1904,6 +1908,8 @@ fn now_of(m: &crate::job::Model, job: &str, label: &str) -> Now {
         deferred: m.deferred,
         not_copied: m.not,
         needs_admin,
+        folders_unread: m.unseen().0,
+        links: m.unseen().1,
         bytes_total: m.bytes_total,
         bytes_done: m.bytes_done,
         bytes_written: m.bytes_written,
@@ -2097,6 +2103,29 @@ fn dev_pause_wanted(point: &str) -> bool {
     false
 }
 
+/// "All saved" only when nothing was left unseen either: a folder that could not be read or a
+/// link not followed is no file, so the file counts alone would say more than is known.
+fn all_saved(n: &Now) -> bool {
+    n.partly + n.not_copied + n.folders_unread + n.links == 0
+}
+
+/// A finished job's first sentences: all saved, or what was not, with what was never seen into.
+fn finished_lead(id: &str, n: &Now, kept: u64) -> String {
+    let count = crate::fmt::count;
+    if all_saved(n) && kept == 0 {
+        return format!("The rescue {id} finished: all {} files saved and verified.", count(n.files));
+    }
+    if all_saved(n) {
+        return format!("The rescue {id} finished: all {} files saved; {} of them were skipped as already saved (by the job's record).", count(n.files), count(kept));
+    }
+    let mut lead = format!("The rescue {id} finished: {} of {} files saved, {} partly, {} not copied.", count(n.done), count(n.files), count(n.partly), count(n.not_copied));
+    if n.folders_unread + n.links > 0 {
+        lead.push(' ');
+        lead.push_str(&crate::job::unseen_text(n.folders_unread, n.links));
+    }
+    lead
+}
+
 /// The answer of a run or a resume, from how it ended and what it did.
 fn answer(end: End, n: &Now, job: &Job, check: Option<&str>, want: &Want, started: Instant) -> core::Outcome<J> {
     let report = want.report.as_ref().map(|(file, _)| {
@@ -2140,14 +2169,15 @@ fn answer(end: End, n: &Now, job: &Job, check: Option<&str>, want: &Want, starte
         "deferred" => n.deferred,
         "not_copied" => n.not_copied,
         "needs_admin" => n.needs_admin,
+        "folders_unread" => n.folders_unread,
+        "links" => n.links,
         "bytes_total" => n.bytes_total,
         "bytes_done" => n.bytes_done,
         "bytes_written" => n.bytes_written,
     };
+    let all = all_saved(n);
     let lead = match end {
-        End::Finished if n.partly + n.not_copied == 0 && job.kept == 0 => format!("The rescue {} finished: all {} files saved and verified.", job.meta.id, crate::fmt::count(n.files)),
-        End::Finished if n.partly + n.not_copied == 0 => format!("The rescue {} finished: all {} files saved; {} of them were skipped as already saved (by the job's record).", job.meta.id, crate::fmt::count(n.files), crate::fmt::count(job.kept)),
-        End::Finished => format!("The rescue {} finished: {} of {} files saved, {} partly, {} not copied.", job.meta.id, crate::fmt::count(n.done), crate::fmt::count(n.files), crate::fmt::count(n.partly), crate::fmt::count(n.not_copied)),
+        End::Finished => finished_lead(&job.meta.id, n, job.kept),
         End::TimeLimit => format!("The rescue {} stopped at its time limit after {} of {} files; resume carries on.", job.meta.id, crate::fmt::count(n.done), crate::fmt::count(n.files)),
         End::Stopped => format!("The rescue {} was stopped after {} of {} files; resume carries on.", job.meta.id, crate::fmt::count(n.done), crate::fmt::count(n.files)),
         End::Paused(_) => format!("The rescue {} paused after {} of {} files (see pause_reason) and ended here; resume carries on once the disk answers.", job.meta.id, crate::fmt::count(n.done), crate::fmt::count(n.files)),
@@ -2156,7 +2186,7 @@ fn answer(end: End, n: &Now, job: &Job, check: Option<&str>, want: &Want, starte
         End::NotSaved => format!("The rescue {} copied what it could but its final record could not be written, so the job is not finished on record: {} of {} files saved.", job.meta.id, crate::fmt::count(n.done), crate::fmt::count(n.files)),
     };
     let mut summary = lead;
-    if job.kept > 0 && !(matches!(end, End::Finished) && n.partly + n.not_copied == 0) {
+    if job.kept > 0 && !(matches!(end, End::Finished) && all) {
         summary.push_str(&format!(" {} skipped as already saved (by the job's record).", crate::fmt::count(job.kept)));
     }
     if job.by_size > 0 {

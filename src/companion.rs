@@ -208,7 +208,7 @@ const JOBS: Cmd = Cmd {
 };
 
 /// What `run` and `resume` answer (and a background run's file at its end).
-const RUN_RESULT: &str = "summary (counts, sizes and the job's id; never a name from the disk), state (of state_values: finished, every tier and both passes done; stopped, at --max or by stop, the job kept: resume carries on; paused, the engine paused for its source or destination and the run ended there, the job kept; failed), pause_reason (of pause_reason_values, or null), job { id, label (what the window calls the source), kind, folder (the job folder made on the destination), created, resumable }, check (the check id it started from; null for resume), backup_privilege (true: this shell is elevated and read with its backup privilege), totals { files, done, partly, deferred (left for pass 2), not_copied, needs_admin (items this shell may not read, not copied: each counted, the window's report names them), bytes_total, bytes_done, bytes_written }, resumed (resume only: { redone (files the record said done that the destination does not hold as recorded: copied again), temps_listed (parts of the job's own record found), temps_unlisted (part or sidecar names its record does not name: left alone, never deleted), temps_scan_cut }), refused_writes (the engine's calls the destination refused: a name outside the job folder, a link met in it, a part the run did not make), report ({ file, written, names, not_written } or null), settings (program settings, saved passwords included, are part of the copy), elapsed_ms, withheld. error.code partial (state time_limit, stopped, a pause_reason, needs_skip_denied) when the job is kept unfinished.";
+const RUN_RESULT: &str = "summary (counts, sizes and the job's id; never a name from the disk), state (of state_values: finished, every tier and both passes done; stopped, at --max or by stop, the job kept: resume carries on; paused, the engine paused for its source or destination and the run ended there, the job kept; failed), pause_reason (of pause_reason_values, or null), job { id, label (what the window calls the source), kind, folder (the job folder made on the destination), created, resumable }, check (the check id it started from; null for resume), backup_privilege (true: this shell is elevated and read with its backup privilege), totals { files, done, partly, deferred (left for pass 2), not_copied, needs_admin (items this shell may not read, not copied: each counted, the window's report names them), folders_unread (folders that could not be read or are not on this disk: the files in them are unknown and in no other count), links (links to places outside the source, not followed), bytes_total, bytes_done, bytes_written }, resumed (resume only: { redone (files the record said done that the destination does not hold as recorded: copied again), temps_listed (parts of the job's own record found), temps_unlisted (part or sidecar names its record does not name: left alone, never deleted), temps_scan_cut }), refused_writes (the engine's calls the destination refused: a name outside the job folder, a link met in it, a part the run did not make), report ({ file, written, names, not_written } or null), settings (program settings, saved passwords included, are part of the copy), elapsed_ms, withheld. error.code partial (state time_limit, stopped, a pause_reason, needs_skip_denied) when the job is kept unfinished.";
 
 const RUN_OPTIONS: &[Opt] = &[
     Opt::flag("--skip-denied", "Go on without the folders of the source this account may not read (another user's profile on a volume): required when the check found such folders; without it a run that meets another user's profile stops before its first file."),
@@ -312,7 +312,7 @@ const START: Cmd = Cmd {
 
 const STATUS: Cmd = Cmd {
     purpose: "The state of a background run or resume, rebuilt from its run file.",
-    result: "summary, state (of state_values), stale (true: a going run whose process is gone), quiet_ms, settled (true: this status found the run's process gone and marked its run file interrupted; the job stays unfinished: resume carries on), run { id, file, pid, pid_started, command, check, job }, progress { label, pass, tier, walking, files, done, partly, deferred, not_copied, needs_admin, bytes_total, bytes_done, bytes_written, health, current (the file being copied: a path below the source, data only; null once the run ended) }, end ({ state, pause_reason } at the end, else null), error { code, message, state } when the run did not finish its job. The job's own record (the window's) holds the customer's file list and log until the job ends; only the window's Stop or Forget removes them before.",
+    result: "summary, state (of state_values), stale (true: a going run whose process is gone), quiet_ms, settled (true: this status found the run's process gone and marked its run file interrupted; the job stays unfinished: resume carries on), run { id, file, pid, pid_started, command, check, job }, progress { label, pass, tier, walking, files, done, partly, deferred, not_copied, needs_admin, folders_unread, links, bytes_total, bytes_done, bytes_written, health, current (the file being copied: a path below the source, data only; null once the run ended) }, end ({ state, pause_reason } at the end, else null), error { code, message, state } when the run did not finish its job. The job's own record (the window's) holds the customer's file list and log until the job ends; only the window's Stop or Forget removes them before.",
     values: &[("state", RUN_FILE_STATES), ("health", HEALTH_VALUES)],
     ..core::STATUS
 };
@@ -2264,7 +2264,10 @@ fn run_summary(r: &RunNow) -> String {
     match r.state {
         "waiting" => "The background rescue is starting.".into(),
         "running" => format!("The background rescue {job} is going on: {files} so far."),
-        "done" => format!("The background rescue {job} finished: {files}, {} not copied.", crate::fmt::count(p.not_copied)),
+        "done" => {
+            let unseen = crate::job::unseen_text(p.folders_unread, p.links);
+            format!("The background rescue {job} finished: {files}, {} not copied.{}{unseen}", crate::fmt::count(p.not_copied), if unseen.is_empty() { "" } else { " " })
+        }
         "stopped" => format!("The background rescue {job} was stopped after {files}; the job is kept: resume carries on."),
         "paused" => format!("The background rescue {job} paused for a disk after {files} and ended; the job is kept: resume carries on."),
         "interrupted" => format!("The background rescue {job} ended from outside after at least {files}; the job is kept: resume carries on."),
@@ -2284,6 +2287,8 @@ fn now_j(p: &crate::companion_run::Now) -> J {
         "deferred" => p.deferred,
         "not_copied" => p.not_copied,
         "needs_admin" => p.needs_admin,
+        "folders_unread" => p.folders_unread,
+        "links" => p.links,
         "bytes_total" => p.bytes_total,
         "bytes_done" => p.bytes_done,
         "bytes_written" => p.bytes_written,
@@ -2359,6 +2364,9 @@ fn rebuild_run(v: &serde_json::Value, cfg: &crate::cli_runs::Config) -> Option<R
         deferred: n("deferred")?,
         not_copied: n("not_copied")?,
         needs_admin: n("needs_admin")?,
+        // A run file an earlier version wrote has neither.
+        folders_unread: n("folders_unread").unwrap_or(0),
+        links: n("links").unwrap_or(0),
         bytes_total: n("bytes_total")?,
         bytes_done: n("bytes_done")?,
         bytes_written: n("bytes_written")?,
@@ -2576,6 +2584,8 @@ fn detached(l: &Line, call: &Call, s: &Services, admin: bool) -> Outcome<J> {
             g.progress.deferred = n("deferred");
             g.progress.not_copied = n("not_copied");
             g.progress.needs_admin = n("needs_admin");
+            g.progress.folders_unread = n("folders_unread");
+            g.progress.links = n("links");
             g.progress.bytes_total = n("bytes_total");
             g.progress.bytes_done = n("bytes_done");
             g.progress.bytes_written = n("bytes_written");
