@@ -1229,6 +1229,10 @@ pub struct HeldSource {
     letters: crate::source::Letters,
     /// The file id each listed entry had, by the hash of its relative path.
     walked: Mutex<HashMap<u64, u64>>,
+    /// The folders (by the hash of their relative path) listed in this run, or asked once for a
+    /// file's proof: a resumed job's walked tiers are not listed again, so the folder of a file
+    /// with no listed id is listed once, here, and never a second time.
+    listed_dirs: Mutex<std::collections::HashSet<u64>>,
     /// The source volume is NTFS (asked once of the held root): the one file system whose listing
     /// ids are the handles' ids and whose open handle is the truth for size and time.
     ntfs: bool,
@@ -1269,7 +1273,7 @@ impl HeldSource {
         let real = crate::source::Real::new(root.clone(), None).map_err(not)?;
         let letters = crate::source::letters_for(&root);
         let ntfs = ntfs.unwrap_or_else(|| volume_facts(&h).0.eq_ignore_ascii_case("NTFS"));
-        Ok(HeldSource { root: h, root_path: root, real, letters, walked: Mutex::default(), ntfs, followed: Mutex::default(), profiles_seen: AtomicBool::new(false), foreign_denied: AtomicBool::new(false), skip_denied: AtomicBool::new(false) })
+        Ok(HeldSource { root: h, root_path: root, real, letters, walked: Mutex::default(), listed_dirs: Mutex::default(), ntfs, followed: Mutex::default(), profiles_seen: AtomicBool::new(false), foreign_denied: AtomicBool::new(false), skip_denied: AtomicBool::new(false) })
     }
 
     fn raw(&self, s: &Step) -> HANDLE {
@@ -1328,6 +1332,7 @@ impl HeldSource {
     fn listed(&self, rel: &[u16], r: Result<Vec<Entry>, Fail>) -> Result<Vec<Entry>, Fail> {
         match &r {
             Ok(list) => {
+                self.listed_dirs.lock().unwrap_or_else(|e| e.into_inner()).insert(rel_hash(rel));
                 let mut w = self.walked.lock().unwrap_or_else(|e| e.into_inner());
                 for e in list {
                     w.insert(rel_hash(&win::join(rel, &e.name)), e.file_id);
@@ -1422,6 +1427,15 @@ impl Source for HeldSource {
         // time for a file open at a dirty shutdown; the handle's own are the truth, as the engine
         // takes them). Anywhere else (FAT, exFAT, ReFS, UDF, unknown: a listing's id need not be
         // the handle's), and on NTFS without a listed id: the size and last write the walk listed.
+        // A resumed job has no listing of this run for a tier walked before, so on NTFS the
+        // file's folder is listed first, once, and the file is proved by that id like any other.
+        if self.ntfs && self.listed_id(rel).is_none() {
+            let dir = win::parent(rel);
+            if self.listed_dirs.lock().unwrap_or_else(|e| e.into_inner()).insert(rel_hash(dir)) {
+                let held = self.followed.lock().unwrap_or_else(|e| e.into_inner()).contains_key(dir);
+                let _ = if held { self.list_link(dir, limit, g) } else { self.list(dir, limit, g) };
+            }
+        }
         let proved = match (self.ntfs, self.listed_id(rel)) {
             (true, Some(want)) => win::handle_ident(&h).is_some_and(|i| i.id64() == want),
             _ => win::handle_basics(&h).is_some_and(|(size, _, _, mtime, _)| size == item.size && mtime == item.mtime),
