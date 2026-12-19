@@ -3782,7 +3782,7 @@ fn kind_word(k: SourceKind) -> &'static str {
     }
 }
 
-/// Who may start the rescue the verdict allows, as a code (F2: never a sentence that tells anyone
+/// Who may start the rescue the verdict allows, as a code (never a sentence that tells anyone
 /// to elevate): `window`, `window_admin` (it reads the source with administrator rights),
 /// `window_asks` (it asks first whether the disks differ), or None (refused, or not judged).
 pub fn start_by(verdict: Option<&str>) -> Option<&'static str> {

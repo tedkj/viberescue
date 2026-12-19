@@ -1,4 +1,4 @@
-//! VibeRescue-cli.exe's writer half (contract 2, F19-F23): `run <check id>`, `resume <job>` (and
+//! VibeRescue-cli.exe's writer half (contract 2): `run <check id>`, `resume <job>` (and
 //! both under `start`), and the saved pre-flights `check` makes. The table, `sources`, `check`,
 //! `jobs`, `history` and the background plumbing are `companion.rs`'s; this module carries out a
 //! rescue. A rescue only READS its source: nothing on the source is ever written, renamed or
