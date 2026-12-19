@@ -3097,7 +3097,7 @@ pub fn take_locks(dir: &Path, names: &[String]) -> Result<DiskLock, Failure> {
     for n in names {
         match folder.lock(n) {
             Ok(l) => files.push(l),
-            Err(guard::AtError::Busy) => return Err(Failure::new("busy", "Another VibeRescue command line is checking or rescuing this disk right now, so it was not read twice.").with_state("checking")),
+            Err(guard::AtError::Busy) => return Err(Failure::new("busy", "Another VibeRescue (a window or a command line) is checking or rescuing this disk right now, so it was not read twice.").with_state("checking")),
             Err(guard::AtError::Io(e)) => return Err(failed(&core::os_words(&e))),
             Err(e) => return Err(failed(e.word())),
         }

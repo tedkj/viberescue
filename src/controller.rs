@@ -262,6 +262,8 @@ pub(crate) struct Ready {
     pub(crate) note: Option<String>,
     /// The job's lock, held since its state was read (a resume).
     pub(crate) lock: Option<Arc<state::JobLock>>,
+    /// The lock on the source's disks (`disk_lock`), held until the job ends.
+    pub(crate) disk: Option<crate::companion::DiskLock>,
 }
 
 struct JobRun {
@@ -280,6 +282,8 @@ struct JobRun {
     /// A Resume's checks are running.
     resuming: bool,
     rate: (Instant, u64, f64),
+    /// The lock on the source's disks, let go when the job ends.
+    disk: Option<crate::companion::DiskLock>,
 }
 
 /// A job found at start that was running when the app last ended.
@@ -1146,7 +1150,8 @@ impl App {
         let world = self.svc.world.clone();
         let hwnd = (self.svc.hwnd)();
         let pc = self.svc.pc.clone();
-        self.bg(move || Msg::Started { epoch, r: prepare_start(&*world, kind, &src_path, &label, &facts, &dest_path, needs_helper, some_denied, hwnd, pc, unproven_ok).map(Box::new) });
+        let state_dir = self.svc.state_dir.clone();
+        self.bg(move || Msg::Started { epoch, r: prepare_start(&*world, kind, &src_path, &label, &facts, &dest_path, needs_helper, some_denied, hwnd, pc, unproven_ok, state_dir.as_deref()).map(Box::new) });
         self.refresh();
     }
 
@@ -1180,7 +1185,7 @@ impl App {
             lock(&inbox).push(Msg::Engine { epoch, e });
             wake();
         });
-        self.st.borrow_mut().job = Some(JobRun { epoch, run, meta: r.meta, src_root: r.src_root, slot: r.slot, source: r.source, dest: r.dest, root, paused: None, ended: None, stopping: false, resuming: false, rate: (Instant::now(), 0, 0.0) });
+        self.st.borrow_mut().job = Some(JobRun { epoch, run, meta: r.meta, src_root: r.src_root, slot: r.slot, source: r.source, dest: r.dest, root, paused: None, ended: None, stopping: false, resuming: false, rate: (Instant::now(), 0, 0.0), disk: r.disk });
         self.st.borrow_mut().told_lost = false;
         self.tiers.set_vec(Vec::new());
         let w = self.me();
@@ -1220,6 +1225,8 @@ impl App {
                     j.meta.ended_ms = win::now_ms();
                     j.paused = None;
                     j.stopping = false;
+                    // The source is read no more: its disks are free for a check or a rescue.
+                    j.disk = None;
                     if let Some(slot) = &j.slot
                         && let Some(s) = lock(slot).take()
                     {
@@ -1252,6 +1259,7 @@ impl App {
                     let mut st = self.st.borrow_mut();
                     if let Some(j) = st.job.as_mut() {
                         j.ended = Some(true);
+                        j.disk = None;
                     }
                 }
                 self.toast(&msg, ToastKind::Error, None);
@@ -2356,7 +2364,7 @@ pub(crate) fn check_source(world: &dyn World, kind: SourceKind, path: &[u16]) ->
 /// The pair checked again, the helper asked for (one prompt) when the source needs it, the
 /// job's folder and marker made, the job's meta: everything a Start needs (on a worker).
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn prepare_start(world: &dyn World, kind: SourceKind, src_path: &[u16], label: &str, f: &SrcFacts, dest_path: &[u16], needs_helper: bool, some_denied: bool, hwnd: isize, pc: String, unproven_ok: bool) -> Result<Ready, String> {
+pub(crate) fn prepare_start(world: &dyn World, kind: SourceKind, src_path: &[u16], label: &str, f: &SrcFacts, dest_path: &[u16], needs_helper: bool, some_denied: bool, hwnd: isize, pc: String, unproven_ok: bool, state_dir: Option<&Path>) -> Result<Ready, String> {
     // Identity again, at Start (a disk swapped since the pick is caught here).
     let local = world.local(src_path).map_err(|e| format!("The source does not answer: {e}."))?;
     if !local.ident.same(&f.local.ident) {
@@ -2370,6 +2378,7 @@ pub(crate) fn prepare_start(world: &dyn World, kind: SourceKind, src_path: &[u16
         Verdict::Ok { .. } => false,
     };
     not_the_exe_disk(world, &local)?;
+    let disk = disk_lock(state_dir, &local)?;
     let root = local.final_path.clone();
     let mut note = None;
     let slot: Option<Slot> = if needs_helper || some_denied {
@@ -2436,7 +2445,26 @@ pub(crate) fn prepare_start(world: &dyn World, kind: SourceKind, src_path: &[u16
         }
         Place::Remote { unc, .. } => meta.dest.unc = win::lossy(unc),
     }
-    Ok(Ready { meta, kind, src_root: root, source, dest, slot, replay: None, note, lock: None })
+    Ok(Ready { meta, kind, src_root: root, source, dest, slot, replay: None, note, lock: None, disk })
+}
+
+/// Said when the source's disk is being read by another VibeRescue.
+pub const DISK_BUSY: &str = "VibeRescue is already reading this disk (another window, or the command line's check or rescue), and a failing disk is never read twice at once. Try again when that has finished.";
+
+/// One reader per source disk, the command line's and every window's alike: the lock files the
+/// command line's check and rescue take (`companion::take_locks`, one per physical disk the
+/// source's volume lies on), in the same data folder. Held by another: refused. No data folder
+/// (portable and read-only), or a lock that could not be made: the rescue goes on without one, as
+/// a rescue is never held back by VibeRescue's own folder.
+fn disk_lock(state_dir: Option<&Path>, local: &identity::Local) -> Result<Option<crate::companion::DiskLock>, String> {
+    let Some(dir) = state_dir else { return Ok(None) };
+    // The folder the engine makes at its start, a moment earlier.
+    let _ = std::fs::create_dir_all(dir);
+    match crate::companion::take_locks(dir, &crate::companion::lock_names(local.disks.as_deref(), &local.guid)) {
+        Ok(l) => Ok(Some(l)),
+        Err(f) if f.code == "busy" => Err(DISK_BUSY.into()),
+        Err(_) => Ok(None),
+    }
 }
 
 pub(crate) const NOT_SAME_DEST: &str = "This is not the same destination: the rescue's folder or its marker is not there. Reconnect the destination the rescue started on and press Resume.";
@@ -2523,11 +2551,18 @@ fn prepare_resume(world: Arc<dyn World>, mut meta: Meta, dir: &Path, hwnd: isize
     let rel = win::units_unhex(&meta.source.rel).ok_or("the rescue's state is damaged")?;
     let dest_root = win::units_unhex(&meta.dest.root).ok_or("the rescue's state is damaged")?;
     let (w2, m2, ok) = (world.clone(), meta.clone(), ok.clone());
-    let (vol, root, dest, kept) = watched(waiting, check, move |w| -> Result<_, Again> {
+    let dir2 = dir.to_path_buf();
+    let (vol, root, dest, kept, disk) = watched(waiting, check, move |w| -> Result<_, Again> {
         let Some((vol, root)) = w.op(|| w2.find_source(m2.source.serial, &m2.source.root_id, &m2.source.volume_label, &rel)) else { return Err("This is not the same disk: the source the rescue started from is not here (its volume serial, root folder or label differ). Plug it in and start VibeRescue again.".into()) };
         let dest = w.op(|| w2.dest(&dest_root));
         let kept = check_dest_again(&*w2, &m2, &*dest, &root, w, &ok)?;
-        Ok((vol, root, dest, kept))
+        // One reader per source disk, as at Start (a disk that does not say where it lies is
+        // refused by the checks above, or goes without the lock).
+        let disk = match w.op(|| w2.local(&root)) {
+            Ok(l) => disk_lock(Some(&dir2), &l)?,
+            Err(_) => None,
+        };
+        Ok((vol, root, dest, kept, disk))
     })??;
     if kept.unproven {
         // "Resume anyway": kept with the job, as at Start.
@@ -2563,7 +2598,7 @@ fn prepare_resume(world: Arc<dyn World>, mut meta: Meta, dir: &Path, hwnd: isize
     let source = world.source(&root, slot.clone()).map_err(|e| format!("The source does not answer: {}.", crate::host::error_text(e)))?;
     meta.source.volume_guid = win::lossy(&vol);
     let kind = meta.kind;
-    Ok(Ready { meta, kind, src_root: root, source, dest, slot, replay: Some(replay), note: Some("Resumed: every part found on the destination is checked against its hashes before it is trusted.".into()), lock })
+    Ok(Ready { meta, kind, src_root: root, source, dest, slot, replay: Some(replay), note: Some("Resumed: every part found on the destination is checked against its hashes before it is trusted.".into()), lock, disk })
 }
 
 /// What Save report answers for a folder on the source's disk.

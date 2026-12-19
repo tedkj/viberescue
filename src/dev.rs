@@ -80,7 +80,7 @@ pub fn rescue(args: &[String]) -> i32 {
     let place = world.place(&dst);
     say(format!("destination: {:?}", place.as_ref().map(|p| crate::identity::check_pair(&facts.local, p))));
     let started = std::time::Instant::now();
-    let ready = match prepare_start(&world, SourceKind::Profile, &src, "Ola (sandbox)", &facts, &dst, facts.denied, false, 0, win::machine_guid(), false) {
+    let ready = match prepare_start(&world, SourceKind::Profile, &src, "Ola (sandbox)", &facts, &dst, facts.denied, false, 0, win::machine_guid(), false, None) {
         Ok(r) => r,
         Err(e) => {
             say(format!("start: {e}"));
