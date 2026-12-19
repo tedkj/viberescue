@@ -95,7 +95,11 @@ fn main() -> Result<(), slint::PlatformError> {
     let fetch = std::sync::Arc::new(net::fetch_release_list);
     #[cfg(test)]
     let fetch = std::sync::Arc::new(|_: &str| viberescue::check::Fetched::Failed("a test build has no fetcher".into()));
-    let app = viberescue::controller::App::attach(&ui, prefs, viberescue::controller::Services::system(state_dir, portable, fetch));
+    let mut services = viberescue::controller::Services::system(state_dir, portable, fetch);
+    if let Mode::ReadOnly { dir } = &mode {
+        services.read_only_note = Some(viberescue::portable::read_only_note(dir));
+    }
+    let app = viberescue::controller::App::attach(&ui, prefs, services);
     if let Some(note) = dropped {
         app.toast(&note, viberescue::ToastKind::Info, None);
     }

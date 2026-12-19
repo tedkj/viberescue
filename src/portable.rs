@@ -229,6 +229,25 @@ pub fn data_root_is_link(dir: &Path) -> bool {
     [data.join("config"), data.join("local"), data].iter().any(|p| std::fs::symlink_metadata(p).is_ok_and(|m| m.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0))
 }
 
+/// What a read-only portable copy does without, whatever the reason.
+const READ_ONLY_REST: &str = "a rescue runs, but cannot be resumed after a crash, and settings are not kept.";
+
+/// The window's note when a portable copy keeps nothing and the reason is not known.
+pub fn read_only_plain() -> String {
+    format!("Portable, but the folder VibeRescue runs from cannot be written, so it cannot keep its {DATA} folder there: {READ_ONLY_REST}")
+}
+
+/// The window's note for a read-only portable copy in `dir`, with the reason `detect` had: the
+/// data folder is a link (named, so it can be found and replaced), or the folder cannot be
+/// written (a write-protected stick, or a folder on a fixed disk this user may not write to).
+pub fn read_only_note(dir: &Path) -> String {
+    if data_root_is_link(dir) {
+        format!("Portable, but the {DATA} folder beside VibeRescue, or the config or local folder in it, is a link, and VibeRescue never writes through a link: {READ_ONLY_REST} Put a plain folder in its place to keep them.")
+    } else {
+        read_only_plain()
+    }
+}
+
 /// What a customer's job file (`rescue-<id>.json`) holds, for people (all of it). The
 /// tip and the keep-or-delete dialog say these words (About did until About v2).
 pub const JOB_FILE_HOLDS: &str = "the customer's name, the folder it was copied from, the names of the user accounts found there, the drive letter and volume label, both disks (model and serial), the volume and folder ids, the PC, the dates and where it was copied to";

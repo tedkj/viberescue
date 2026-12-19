@@ -58,6 +58,8 @@ pub struct Services {
     pub state_dir: Option<PathBuf>,
     /// Portable: the chip's tooltip.
     pub portable: Option<String>,
+    /// Why nothing is kept when `state_dir` is None (`portable::read_only_note`), said at start.
+    pub read_only_note: Option<String>,
     /// The window to own dialogs and the UAC prompt.
     pub hwnd: Box<dyn Fn() -> isize>,
     /// This PC (MachineGuid): only its own jobs are offered for resume.
@@ -100,6 +102,7 @@ impl Services {
             world: Arc::new(crate::world::RealWorld),
             state_dir,
             portable,
+            read_only_note: None,
             hwnd: Box::new(|| {
                 // SAFETY: a plain query of this thread's active window.
                 unsafe { windows_sys::Win32::UI::Input::KeyboardAndMouse::GetActiveWindow() as isize }
@@ -462,7 +465,8 @@ impl App {
             app.toast("prefs.json could not be read: the settings are back to their defaults, and the old file will be kept as prefs.json.broken.", ToastKind::Error, None);
         }
         if app.svc.state_dir.is_none() {
-            app.toast("Portable on a stick that cannot be written: a rescue runs, but cannot be resumed after a crash, and settings are not kept.", ToastKind::Info, None);
+            let note = app.svc.read_only_note.clone().unwrap_or_else(crate::portable::read_only_plain);
+            app.toast(&note, ToastKind::Info, None);
         }
         app.lists();
         app.find_offers();
