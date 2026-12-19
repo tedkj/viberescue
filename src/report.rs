@@ -48,6 +48,9 @@ pub struct Facts {
     pub started_ms: u64,
     pub ended_ms: u64,
     pub running: bool,
+    /// The job is unfinished (`running`) and nothing is copying it now: a command-line run that
+    /// ended at its time limit, by stop or on a pause. It waits to be resumed.
+    pub waiting: bool,
     pub stopped: bool,
     pub customer: String,
     pub tech: String,
@@ -122,6 +125,7 @@ pub fn facts(m: &Model, meta: &Meta, running: bool) -> Facts {
         started_ms: meta.created_ms,
         ended_ms: meta.ended_ms,
         running,
+        waiting: false,
         stopped: meta.status == crate::state::Status::Stopped,
         customer: String::new(),
         tech: String::new(),
@@ -312,7 +316,9 @@ pub fn html(f: &Facts) -> String {
     let mut h = String::with_capacity(16 * 1024 + f.rows.len() * 160);
     h.push_str(&format!("<!doctype html>\n<html lang=\"en\"><head><meta charset=\"utf-8\"><title>{}</title><style>{CSS}</style></head><body>\n", esc(rt::TITLE)));
     h.push_str(&format!("<h1>{}</h1>\n", esc(rt::TITLE)));
-    if f.running {
+    if f.running && f.waiting {
+        h.push_str(&format!("<p class=\"note\">{}</p>\n", esc(rt::NOT_FINISHED_NOTE)));
+    } else if f.running {
         h.push_str(&format!("<p class=\"note\">{}</p>\n", esc(rt::PARTIAL)));
     } else if f.stopped {
         h.push_str(&format!("<p class=\"note\">{}</p>\n", esc(rt::STOPPED_NOTE)));

@@ -2053,6 +2053,9 @@ fn drive(s: &Services, protected: &Protected, mut job: Job, want: &Want, hooks: 
         let meta = job.state.read_capped(&format!("rescue-{id}.json"), state::META_CAP).ok().and_then(|b| serde_json::from_slice::<Meta>(&b).ok()).filter(|m| m.id == id).unwrap_or_else(|| job.meta.clone());
         let running = meta.status == Status::Running;
         let mut f = crate::report::facts(&run.model.lock(), &meta, running);
+        // The run has ended (its thread is joined): an unfinished job is not "still running" here,
+        // it waits for resume.
+        f.waiting = running;
         f.customer = crate::text::clean_max(customer, CUSTOMER_CAP);
         if !want.private {
             withhold_names(&mut f);

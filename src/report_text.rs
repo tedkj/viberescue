@@ -13,6 +13,7 @@ pub const ENDED: &str = "Finished";
 pub const STOPPED_AT: &str = "Stopped";
 pub const TECHNICIAN: &str = "Technician";
 pub const PARTIAL: &str = "The rescue is still running. This is a partial report.";
+pub const NOT_FINISHED_NOTE: &str = "The rescue is not finished: it ended before it got through and can be carried on later. This is a partial report.";
 pub const STOPPED_NOTE: &str = "The rescue was stopped before it finished. The files not copied yet are listed below.";
 pub const MADE_WITH: &str = "Made with VibeRescue {0}";
 
