@@ -1514,7 +1514,7 @@ impl App {
             let Some(j) = st.job.as_ref() else { return };
             (j.run.model.clone(), j.meta.clone(), j.ended.is_none(), j.root.clone(), j.src_root.clone())
         };
-        let world = self.svc.world.clone();
+        let (world, check) = (self.svc.world.clone(), self.timing.check);
         let seq = {
             let mut st = self.st.borrow_mut();
             st.report_seq += 1;
@@ -1533,7 +1533,7 @@ impl App {
             Box::new(move |p| {
                 let r = match p {
                     None => Err(String::new()),
-                    Some(path) => report_off_source(&*world, &src_root, meta.source.serial, &path).and_then(|_| write_report(&model, &meta, running, customer, tech, &path)).map(|_| path),
+                    Some(path) => report_off_source(world, check, &src_root, meta.source.serial, &path).and_then(|_| write_report(&model, &meta, running, customer, tech, &path)).map(|_| path),
                 };
                 lock(&inbox).push(Msg::Report { seq, r });
                 wake();
@@ -2617,20 +2617,38 @@ pub const REPORT_ON_SOURCE: &str = "that folder is on the disk being rescued, an
 /// A report is never saved on the source's disk (on the dialog's thread, before anything is
 /// written): the folder picked is judged against the source by the test the destination gets
 /// (the same volume, inside each other, a physical disk in common). Disks Windows cannot tell
-/// apart are let through, as the job's own destination was. A source that does not answer now is
-/// still known by its volume serial.
-fn report_off_source(world: &dyn World, src_root: &[u16], src_serial: u64, path: &[u16]) -> Result<(), String> {
+/// apart are let through, as the job's own destination was. A source that does not answer now, or
+/// not within `check`, is still known by its volume serial.
+fn report_off_source(world: Arc<dyn World>, check: Duration, src_root: &[u16], src_serial: u64, path: &[u16]) -> Result<(), String> {
     let mut folder = win::parent(path).to_vec();
     if folder.last() == Some(&u16::from(b':')) {
         folder.push(win::BACKSLASH);
     }
-    let Ok(place) = world.place(&folder) else { return Ok(()) };
-    let same = match world.local(src_root) {
-        Ok(src) => matches!(pair(&src, &place), Verdict::Refused(_)),
-        Err(_) => matches!(&place, Place::Local(l) if src_serial != 0 && l.ident.serial == src_serial),
+    // Both looks under the Resume's watchdog, so a dying disk never keeps the save busy. A count
+    // of its own: a save given up on never holds up a Resume. The folder's answer is kept apart,
+    // for the serial comparison when the source is what hangs.
+    let placed: Arc<Mutex<Option<Result<Place, String>>>> = Arc::default();
+    let (p2, root) = (placed.clone(), src_root.to_vec());
+    let src = watched(&Arc::new(AtomicUsize::new(0)), check, move |w| {
+        let place = w.op(|| world.place(&folder));
+        let answered = place.is_ok();
+        *lock(&p2) = Some(place);
+        answered.then(|| w.op(|| world.local(&root)))
+    });
+    let place = match lock(&placed).take() {
+        Some(Ok(p)) => p,
+        Some(Err(_)) => return Ok(()),
+        None => return Err(REPORT_NO_ANSWER.into()),
+    };
+    let same = match src {
+        Ok(Some(Ok(src))) => matches!(pair(&src, &place), Verdict::Refused(_)),
+        _ => matches!(&place, Place::Local(l) if src_serial != 0 && l.ident.serial == src_serial),
     };
     if same { Err(REPORT_ON_SOURCE.into()) } else { Ok(()) }
 }
+
+/// What Save report answers for a folder whose disk does not answer in time.
+const REPORT_NO_ANSWER: &str = "that folder does not answer: Windows is waiting on its disk. Pick a folder on another disk.";
 
 /// The report, built and written whole or not at all (on the dialog's thread).
 fn write_report(model: &Shared, meta: &Meta, running: bool, customer: String, tech: String, path: &[u16]) -> Result<(), String> {
