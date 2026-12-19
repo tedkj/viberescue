@@ -1211,6 +1211,10 @@ impl App {
                     let mut st = self.st.borrow_mut();
                     let j = st.job.as_mut().unwrap();
                     j.ended = Some(stopped);
+                    // The window's copy of the job's record is what Save report reads: it says
+                    // how and when the rescue ended, as the engine's own copy on disk does.
+                    j.meta.status = if stopped { state::Status::Stopped } else { state::Status::Finished };
+                    j.meta.ended_ms = win::now_ms();
                     j.paused = None;
                     j.stopping = false;
                     if let Some(slot) = &j.slot
