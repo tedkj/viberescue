@@ -4,8 +4,9 @@
 //!
 //! - Tier 1: each profile's Desktop, Documents and Pictures, and under every `OneDrive*` folder
 //!   its Desktop/Skrivebord, Documents/Dokumenter, Pictures/Bilder.
-//! - Tier 2: the rest of each profile's top-level folders, `Users\Public`, and the mail and notes
-//!   stores (Outlook's .pst/.ost, Thunderbird's profiles, Sticky Notes).
+//! - Tier 2: the rest of each profile's top-level folders, `Users\Public`, every other folder in
+//!   `Users` that was not taken for a profile (all but Windows' own templates), and the mail and
+//!   notes stores (Outlook's .pst/.ost, Thunderbird's profiles, Sticky Notes).
 //! - Tier 3 (a volume): everything outside `\Users`, `\Windows`, the program folders and the
 //!   system's own (recycle bin, restore points, recovery, the page and hibernation files).
 //! - Tier 4: the rest of each profile (AppData and the files at its root) minus caches, which are
@@ -115,6 +116,8 @@ pub const CACHES: [&str; 9] = ["Cache", "Code Cache", "GPUCache", "ShaderCache",
 /// A volume's folders that are never copied.
 pub const SYSTEM_FOLDERS: [&str; 8] = ["Windows", "Program Files", "Program Files (x86)", "$Recycle.Bin", "System Volume Information", "Recovery", "$WinREAgent", "Users"];
 const SYSTEM_FILES: [&str; 3] = ["pagefile.sys", "hiberfil.sys", "swapfile.sys"];
+/// `Users\<name>` folders that are Windows' own templates, never copied.
+const TEMPLATES: [&str; 3] = ["Default", "Default User", "All Users"];
 /// `Users\<name>` folders that are not a person's profile.
 pub const NOT_PROFILES: [&str; 4] = ["Default", "Default User", "All Users", "Public"];
 
@@ -142,7 +145,11 @@ pub fn classify(l: &Layout, rel: &[u16], dir: bool) -> Class {
                 if c.len() == 1 {
                     return if dir { Class::Descend(bit(2)) } else { Class::Out };
                 }
-                return if eq(c[1], "Public") { Class::Take(2) } else { Class::Out };
+                // Public, and any folder here that was not taken for a profile at the start (no
+                // NTUSER.DAT in it, user folders moved to a data disk, a renamed old profile, or
+                // `Users` could not be listed then): copied whole, never dropped unsaid. Only
+                // Windows' own templates are left out, and the files right in `Users`.
+                return if (dir || c.len() > 2) && !eq_any(c[1], &TEMPLATES) { Class::Take(2) } else { Class::Out };
             }
             if eq_any(c[0], &SYSTEM_FOLDERS) {
                 return Class::Out;
