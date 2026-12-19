@@ -366,6 +366,9 @@ pub fn html(f: &Facts) -> String {
         let unread = f.folders_unread.get(&t.tier).copied().unwrap_or(0);
         let mut line = if !t.walked {
             fill(rt::TIER_NONE_WALKED, &[name.into()])
+        } else if t.files == 0 {
+            // Nothing found is never "all saved": the documents may wait in a later tier.
+            fill(rt::TIER_NONE_FOUND, &[name.into()])
         } else if t.done == t.files && t.links == 0 && unread == 0 {
             fill(rt::TIER_ALL, &[name.into()])
         } else {

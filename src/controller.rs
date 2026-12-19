@@ -2072,6 +2072,8 @@ impl App {
                 let answered = t.done + t.partly + t.not;
                 let mut line = if !t.walked {
                     if m.walking && m.tier == t.tier { "walking…".to_string() } else { "waiting".to_string() }
+                } else if t.files == 0 {
+                    "none found".to_string()
                 } else {
                     format!("{} of {} file{}", fmt::count(t.done), fmt::count(t.files), if t.files == 1 { "" } else { "s" })
                 };
@@ -2090,7 +2092,18 @@ impl App {
                 if t.links > 0 {
                     line.push_str(&format!(" · {} link{} not followed", t.links, if t.links == 1 { "" } else { "s" }));
                 }
-                let state = if t.finished() { if t.partly + t.not + t.folders_unread + t.links == 0 { 1 } else { 3 } } else { 0 };
+                // A tier gone through that held no files is never green: nothing in it was saved.
+                let state = if t.finished() {
+                    if t.partly + t.not + t.folders_unread + t.links > 0 {
+                        3
+                    } else if t.files == 0 {
+                        2
+                    } else {
+                        1
+                    }
+                } else {
+                    0
+                };
                 TierRow { name: s(crate::tiers::tier_name(t.tier)), line: s(line), progress: if t.files == 0 { if t.walked { 1.0 } else { 0.0 } } else { answered as f32 / t.files as f32 }, state, current: j.ended.is_none() && m.tier == t.tier }
             })
             .collect();

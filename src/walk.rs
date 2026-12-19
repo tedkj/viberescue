@@ -115,7 +115,7 @@ pub fn layout(src: &dyn Source, picked: crate::state::SourceKind, limit: Duratio
     let root = src.list(&[], limit, g).map_err(|f| (f, gone(src, f, g)))?;
     let names: Vec<Vec<u16>> = root.iter().map(|e| e.name.clone()).collect();
     if picked == SourceKind::Profile || (picked == SourceKind::Folder && tiers::holds_hive(&names)) {
-        return Ok(Layout { kind: tiers::Kind::Profile, profiles: vec![Vec::new()] });
+        return Ok(Layout { kind: tiers::Kind::Profile, profiles: vec![Vec::new()], every_user: true });
     }
     let users = root.iter().find(|e| e.is_dir() && !e.is_link() && tiers::users_folder(std::slice::from_ref(&e.name)).is_some());
     let mut profiles = Vec::new();
@@ -150,7 +150,9 @@ pub fn layout(src: &dyn Source, picked: crate::state::SourceKind, limit: Duratio
     }
     let kind = if picked == SourceKind::Volume || !profiles.is_empty() { tiers::Kind::Volume } else { tiers::Kind::Folder };
     profiles.sort();
-    Ok(Layout { kind, profiles })
+    // A `Users` that could not be listed leaves no profile found: every `Users\<name>` is still
+    // ordered as a profile (`every_user`), so their documents come first all the same.
+    Ok(Layout { kind, profiles, every_user: true })
 }
 
 fn item(tier: u8, kind: Kind, mut rel: Vec<u16>, e: Option<&Entry>) -> Item {

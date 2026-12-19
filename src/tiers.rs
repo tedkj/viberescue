@@ -3,9 +3,9 @@
 //! holds `Users\<name>` profiles).
 //!
 //! - Tier 1: each profile's Desktop, Documents and Pictures, and under every `OneDrive*` folder
-//!   its Desktop/Skrivebord, Documents/Dokumenter, Pictures/Bilder.
-//! - Tier 2: the rest of each profile's top-level folders, `Users\Public`, every other folder in
-//!   `Users` that was not taken for a profile (all but Windows' own templates), and the mail and
+//!   its Desktop/Skrivebord, Documents/Dokumenter, Pictures/Bilder. On a volume every
+//!   `Users\<name>` but Windows' own templates and Public is a profile here, NTUSER.DAT or not.
+//! - Tier 2: the rest of each profile's top-level folders, `Users\Public`, and the mail and
 //!   notes stores (Outlook's .pst/.ost, Thunderbird's profiles, Sticky Notes).
 //! - Tier 3 (a volume): everything outside `\Users`, `\Windows`, the program folders and the
 //!   system's own (recycle bin, restore points, recovery, the page and hibernation files).
@@ -57,6 +57,12 @@ pub struct Layout {
     pub kind: Kind,
     /// The profiles' folders below the root (raw UTF-16 units; "" for a profile source).
     pub profiles: Vec<Vec<u16>>,
+    /// Every `Users\<name>` but Windows' templates and Public is ordered as a profile, listed
+    /// at the start or not (a job made from this version on). A job saved before (no such field)
+    /// keeps the order its walks were made by: a folder there not taken for a profile is copied
+    /// whole in tier 2, so a resume copies nothing twice and leaves nothing out.
+    #[serde(default)]
+    pub every_user: bool,
 }
 
 /// What a walk does with a path.
@@ -143,11 +149,22 @@ pub fn classify(l: &Layout, rel: &[u16], dir: bool) -> Class {
             }
             if eq(c[0], "Users") {
                 if c.len() == 1 {
-                    return if dir { Class::Descend(bit(2)) } else { Class::Out };
+                    return if !dir {
+                        Class::Out
+                    } else if l.every_user {
+                        Class::Descend(T124)
+                    } else {
+                        Class::Descend(bit(2))
+                    };
                 }
-                // Public, and any folder here that was not taken for a profile at the start (no
-                // NTUSER.DAT in it, user folders moved to a data disk, a renamed old profile, or
-                // `Users` could not be listed then): copied whole, never dropped unsaid. Only
+                // A person's folder here, whether or not it was taken for a profile at the start
+                // (no NTUSER.DAT in it, user folders moved to a data disk, a renamed old profile,
+                // or `Users` could not be listed then): its documents first, its caches left out.
+                if l.every_user && profile_candidate(c[1]) {
+                    return if c.len() == 2 && !dir { Class::Out } else { profile(&c[2..], dir) };
+                }
+                // Public, and (a job saved before `every_user`) any folder here that was not
+                // taken for a profile at the start: copied whole, never dropped unsaid. Only
                 // Windows' own templates are left out, and the files right in `Users`.
                 return if (dir || c.len() > 2) && !eq_any(c[1], &TEMPLATES) { Class::Take(2) } else { Class::Out };
             }

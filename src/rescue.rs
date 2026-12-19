@@ -63,7 +63,7 @@ pub fn new_meta(kind: SourceKind, source: SourceMeta, dest_root: &[u16], job_dir
         created_ms: win::now_ms(),
         kind,
         source,
-        layout: crate::tiers::Layout { kind: crate::tiers::Kind::Folder, profiles: Vec::new() },
+        layout: crate::tiers::Layout { kind: crate::tiers::Kind::Folder, profiles: Vec::new(), every_user: true },
         dest: DestMeta { root: win::units_hex(dest_root), dir: win::units_hex(job_dir), display: win::lossy(&win::plain(job_dir)), ..DestMeta::default() },
         nonce,
         helper,

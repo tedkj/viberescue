@@ -32,6 +32,8 @@ pub const FOLDERS_UNREAD_N: &str = "{0} folders could not be read: what was in t
 pub const TIER_ALL: &str = "{0}: all saved.";
 pub const TIER_SOME: &str = "{0}: {1} of {2} files saved.";
 pub const TIER_NONE_WALKED: &str = "{0}: not gone through yet.";
+/// A tier gone through that held no files.
+pub const TIER_NONE_FOUND: &str = "{0}: none found.";
 pub const NOT_SAVED_ONE: &str = "1 file could not be saved.";
 pub const NOT_SAVED_N: &str = "{0} files could not be saved.";
 pub const PARTLY_ONE: &str = "1 file was partly saved: some parts of it could not be read. It is in the _partly-recovered folder.";
