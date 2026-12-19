@@ -1617,7 +1617,14 @@ fn dest_root(units: &[u16]) -> Option<Checked> {
 fn same_dest(meta: &Meta, now: &DestNow) -> bool {
     let d = &meta.dest;
     match &now.place {
-        Place::Local(l) => d.unc.is_empty() && (d.serial == 0 || l.ident.serial == d.serial) && (d.guid.is_empty() || win::lossy(&l.guid).eq_ignore_ascii_case(&d.guid)),
+        Place::Local(l) => {
+            (d.unc.is_empty() && (d.serial == 0 || l.ident.serial == d.serial) && (d.guid.is_empty() || win::lossy(&l.guid).eq_ignore_ascii_case(&d.guid)))
+                // A share saved as another machine's (its UNC path, no volume), as 0.2.5 saved a
+                // share by a name that is not this PC's, now judged as one of this PC's volumes:
+                // still the job's, proven by its marker after this; `judge_dest` has already
+                // refused it on the source's disk.
+                || (!d.unc.is_empty() && d.serial == 0 && d.guid.is_empty())
+        }
         Place::Remote { unc, .. } => d.serial == 0 && d.guid.is_empty() && (d.unc.is_empty() || win::lossy(unc).eq_ignore_ascii_case(&d.unc)),
     }
 }
