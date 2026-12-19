@@ -334,6 +334,8 @@ enum Msg {
     /// The disks cannot be told apart now, for a job started with proof, or the
     /// destination's disk reports another hardware serial: asked, in `text`.
     Unproven { epoch: u64, offer: Option<Box<Offer>>, text: String, anyway: Anyway },
+    /// An offered rescue's resume was refused (a disk not there yet, say): said, and offered again.
+    Refused { epoch: u64, offer: Box<Offer>, e: String },
     Offers { offers: Vec<Offer>, notes: Vec<String>, ends: Vec<EndAsk> },
     /// Jobs that ended: each is asked about (keep or delete its job file).
     Ends(Vec<EndAsk>),
@@ -550,6 +552,7 @@ impl App {
             Msg::Engine { epoch, e } => self.engine_event(epoch, e),
             Msg::Resumed { epoch, r } => self.resumed(epoch, r),
             Msg::Unproven { epoch, offer, text, anyway } => self.ask_unproven(epoch, offer, text, anyway),
+            Msg::Refused { epoch, offer, e } => self.offer_refused(epoch, *offer, e),
             Msg::Offers { offers, notes, ends } => self.offers_done(offers, notes, ends),
             Msg::Ends(ends) => self.end_found(ends),
             Msg::Deleted { id, r } => self.end_deleted(id, r),
@@ -1718,10 +1721,27 @@ impl App {
             match prepare_resume(world, o.meta, &dir, hwnd, o.lock, &waiting, check, &ok) {
                 Ok(r) => Msg::Started { epoch, r: Ok(Box::new(r)) },
                 Err(Again::Ask { text, anyway }) => Msg::Unproven { epoch, offer: Some(Box::new(kept)), text, anyway },
-                Err(Again::Refused(e)) => Msg::Started { epoch, r: Err(e) },
+                Err(Again::Refused(e)) => Msg::Refused { epoch, offer: Box::new(kept), e },
             }
         });
         self.refresh();
+    }
+
+    /// An offer's resume that was refused: the reason is said and the offer comes back, so
+    /// "press Resume" has a Resume to press once the disk is there (no job is loaded, and offers
+    /// are otherwise only looked for when the app starts).
+    fn offer_refused(&self, epoch: u64, o: Offer, e: String) {
+        if self.st.borrow().epoch != epoch {
+            return;
+        }
+        {
+            let mut st = self.st.borrow_mut();
+            st.starting = false;
+            st.offers.insert(0, o);
+        }
+        self.toast(&e, ToastKind::Error, None);
+        self.refresh();
+        self.offer_next();
     }
 
     fn offer_later(&self) {
