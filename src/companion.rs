@@ -1832,6 +1832,18 @@ pub fn execute(args: &[OsString], s: &Services) -> (String, i32) {
     {
         return refused;
     }
+    // With the data folder a link the jobs cannot be read to judge an output, so a command the
+    // match below refuses for the link is refused here, before core writes `--out`: it could be
+    // on the source.
+    if !s.dev_home_required
+        && !state_off_pc
+        && data_link
+        && let Ok(p) = core::parse(&APP, args)
+        && line(&p).is_ok_and(|l| !matches!(l, Line::Other | Line::Sources { .. }))
+    {
+        let shown = p.via.map_or(p.name(), |w| w.name);
+        return (core::render::<()>(&APP, s.elevated, Some(shown), None, Some(&Folders::link_refusal())), 1);
+    }
     let prepare = |p: &core::Parsed| {
         // Live checks only: a panic on purpose, to see the hook answer. Never in a shipped build.
         #[cfg(feature = "dev-hooks")]
