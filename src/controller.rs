@@ -2644,7 +2644,9 @@ fn report_off_source(world: Arc<dyn World>, check: Duration, src_root: &[u16], s
     });
     let place = match lock(&placed).take() {
         Some(Ok(p)) => p,
-        Some(Err(_)) => return Ok(()),
+        // A folder whose disk cannot be told is refused like one that does not answer: on a
+        // failing source, reading its identity can fail while a file can still be made there.
+        Some(Err(_)) => return Err(REPORT_NO_PLACE.into()),
         None => return Err(REPORT_NO_ANSWER.into()),
     };
     let same = match src {
@@ -2656,6 +2658,9 @@ fn report_off_source(world: Arc<dyn World>, check: Duration, src_root: &[u16], s
 
 /// What Save report answers for a folder whose disk does not answer in time.
 const REPORT_NO_ANSWER: &str = "that folder does not answer: Windows is waiting on its disk. Pick a folder on another disk.";
+
+/// What Save report answers for a folder whose disk Windows cannot tell.
+pub const REPORT_NO_PLACE: &str = "Windows cannot tell which disk that folder is on, so nothing was written there. Pick a folder on another disk.";
 
 /// The report, built and written whole or not at all (on the dialog's thread).
 fn write_report(model: &Shared, meta: &Meta, running: bool, customer: String, tech: String, path: &[u16]) -> Result<(), String> {
