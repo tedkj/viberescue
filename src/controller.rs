@@ -341,8 +341,9 @@ enum Msg {
     /// The disks cannot be told apart now, for a job started with proof, or the
     /// destination's disk reports another hardware serial: asked, in `text`.
     Unproven { epoch: u64, offer: Option<Box<Offer>>, text: String, anyway: Anyway },
-    /// An offered rescue's resume was refused (a disk not there yet, say): said, and offered again.
-    Refused { epoch: u64, offer: Box<Offer>, e: String },
+    /// An offered rescue's resume was refused (a disk not there yet, say): said, and offered again
+    /// (`offer`; None for a damaged state, which can never be resumed).
+    Refused { epoch: u64, offer: Option<Box<Offer>>, e: String },
     Offers { offers: Vec<Offer>, notes: Vec<String>, ends: Vec<EndAsk> },
     /// Jobs that ended: each is asked about (keep or delete its job file).
     Ends(Vec<EndAsk>),
@@ -560,7 +561,7 @@ impl App {
             Msg::Engine { epoch, e } => self.engine_event(epoch, e),
             Msg::Resumed { epoch, r } => self.resumed(epoch, r),
             Msg::Unproven { epoch, offer, text, anyway } => self.ask_unproven(epoch, offer, text, anyway),
-            Msg::Refused { epoch, offer, e } => self.offer_refused(epoch, *offer, e),
+            Msg::Refused { epoch, offer, e } => self.offer_refused(epoch, offer.map(|o| *o), e),
             Msg::Offers { offers, notes, ends } => self.offers_done(offers, notes, ends),
             Msg::Ends(ends) => self.end_found(ends),
             Msg::Deleted { id, r } => self.end_deleted(id, r),
@@ -1344,7 +1345,7 @@ impl App {
             })();
             match r {
                 Err(Again::Ask { text, anyway }) => Msg::Unproven { epoch, offer: None, text, anyway },
-                Err(Again::Refused(e)) => Msg::Resumed { epoch, r: Err(e) },
+                Err(Again::Refused(e) | Again::Damaged(e)) => Msg::Resumed { epoch, r: Err(e) },
                 Ok(x) => Msg::Resumed { epoch, r: Ok(x) },
             }
         });
@@ -1733,7 +1734,8 @@ impl App {
             match prepare_resume(world, o.meta, &dir, hwnd, o.lock, &waiting, check, &ok) {
                 Ok(r) => Msg::Started { epoch, r: Ok(Box::new(r)) },
                 Err(Again::Ask { text, anyway }) => Msg::Unproven { epoch, offer: Some(Box::new(kept)), text, anyway },
-                Err(Again::Refused(e)) => Msg::Refused { epoch, offer: Box::new(kept), e },
+                Err(Again::Refused(e)) => Msg::Refused { epoch, offer: Some(Box::new(kept)), e },
+                Err(Again::Damaged(e)) => Msg::Refused { epoch, offer: None, e },
             }
         });
         self.refresh();
@@ -1741,15 +1743,18 @@ impl App {
 
     /// An offer's resume that was refused: the reason is said and the offer comes back, so
     /// "press Resume" has a Resume to press once the disk is there (no job is loaded, and offers
-    /// are otherwise only looked for when the app starts).
-    fn offer_refused(&self, epoch: u64, o: Offer, e: String) {
+    /// are otherwise only looked for when the app starts). A damaged state (`o` None) is not
+    /// offered again: it can never be resumed.
+    fn offer_refused(&self, epoch: u64, o: Option<Offer>, e: String) {
         if self.st.borrow().epoch != epoch {
             return;
         }
         {
             let mut st = self.st.borrow_mut();
             st.starting = false;
-            st.offers.insert(0, o);
+            if let Some(o) = o {
+                st.offers.insert(0, o);
+            }
         }
         self.toast(&e, ToastKind::Error, None);
         self.refresh();
@@ -2181,6 +2186,8 @@ fn dev_any_disk(paths: &[&[u16]]) -> bool {
 #[derive(Debug)]
 pub(crate) enum Again {
     Refused(String),
+    /// The job's state is damaged: it can never be resumed, so it is not offered again.
+    Damaged(String),
     /// Asked first: the disks cannot be told apart now, or the destination's disk
     /// reports another hardware serial. `anyway`: what a yes covers.
     Ask { text: String, anyway: Anyway },
@@ -2558,12 +2565,12 @@ fn prepare_resume(world: Arc<dyn World>, mut meta: Meta, dir: &Path, hwnd: isize
             Err(state::LockError::Other(_)) => None,
         },
     };
-    let rel = win::units_unhex(&meta.source.rel).ok_or("the rescue's state is damaged")?;
-    let dest_root = win::units_unhex(&meta.dest.root).ok_or("the rescue's state is damaged")?;
+    let rel = win::units_unhex(&meta.source.rel).ok_or_else(|| Again::Damaged("the rescue's state is damaged".into()))?;
+    let dest_root = win::units_unhex(&meta.dest.root).ok_or_else(|| Again::Damaged("the rescue's state is damaged".into()))?;
     let (w2, m2, ok) = (world.clone(), meta.clone(), ok.clone());
     let dir2 = dir.to_path_buf();
     let (vol, root, dest, kept, disk) = watched(waiting, check, move |w| -> Result<_, Again> {
-        let Some((vol, root)) = w.op(|| w2.find_source(m2.source.serial, &m2.source.root_id, &m2.source.volume_label, &rel)) else { return Err("This is not the same disk: the source the rescue started from is not here (its volume serial, root folder or label differ). Plug it in and start VibeRescue again.".into()) };
+        let Some((vol, root)) = w.op(|| w2.find_source(m2.source.serial, &m2.source.root_id, &m2.source.volume_label, &rel)) else { return Err("This is not the same disk: the source the rescue started from is not here (its volume serial, root folder or label differ). Plug it in and press Resume.".into()) };
         let dest = w.op(|| w2.dest(&dest_root));
         let kept = check_dest_again(&*w2, &m2, &*dest, &root, w, &ok)?;
         // One reader per source disk, as at Start (a disk that does not say where it lies is
@@ -2586,16 +2593,16 @@ fn prepare_resume(world: Arc<dyn World>, mut meta: Meta, dir: &Path, hwnd: isize
     let (_, files, log) = state::paths(dir, &meta.id);
     // Each read up to its cap: one larger is damaged.
     let capped = |p: &Path, cap: u64| state::read_capped(p, cap).map_err(|b| match b {
-        state::Bad::Unreadable(e) => e,
-        state::Bad::Garbled(e) => format!("The rescue's state is damaged ({e}): it cannot be resumed."),
+        state::Bad::Unreadable(e) => Again::Refused(e),
+        state::Bad::Garbled(e) => Again::Damaged(format!("The rescue's state is damaged ({e}): it cannot be resumed.")),
     });
     // A log that is not there is empty. One that cannot be read right now is never taken for
     // empty: the job would start from nothing, with its log cut and every file copied again.
     let log_bytes = state::read_record(&log, state::LOG_CAP).map_err(|b| match b {
-        state::Bad::Unreadable(e) => format!("The rescue's log cannot be read right now ({e}), so it was not resumed and nothing was changed. Start VibeRescue again to resume."),
-        state::Bad::Garbled(e) => format!("The rescue's state is damaged ({e}): it cannot be resumed."),
+        state::Bad::Unreadable(e) => Again::Refused(format!("The rescue's log cannot be read right now ({e}), so it was not resumed and nothing was changed. Once it can be read, press Resume.")),
+        state::Bad::Garbled(e) => Again::Damaged(format!("The rescue's state is damaged ({e}): it cannot be resumed.")),
     })?;
-    let replay = state::replay(&capped(files.as_path(), state::FILES_CAP)?, &log_bytes).map_err(|e| format!("The rescue's state is damaged ({e}): it cannot be resumed."))?;
+    let replay = state::replay(&capped(files.as_path(), state::FILES_CAP)?, &log_bytes).map_err(|e| Again::Damaged(format!("The rescue's state is damaged ({e}): it cannot be resumed.")))?;
     let slot: Option<Slot> = if meta.helper {
         match world.start_helper(&root, hwnd, &AtomicBool::new(false)) {
             helper::Start::Ready(s) => Some(Arc::new(Mutex::new(Some(s)))),
