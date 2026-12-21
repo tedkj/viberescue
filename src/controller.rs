@@ -2661,8 +2661,8 @@ fn report_off_source(world: Arc<dyn World>, check: Duration, src_root: &[u16], s
     }
     // Every look under the Resume's watchdog, so a dying disk never keeps the save busy. A count
     // of its own: a save given up on never holds up a Resume. The folder's answer is kept apart,
-    // for the serial comparison when the source is what hangs. The job's own destination never
-    // waits on the source.
+    // for the serial comparison when the source is what hangs. The job's own destination
+    // volume (one saved with a serial or GUID) never waits on the source.
     // The folder's place, and whether it is the job's own destination.
     type Placed = Option<(Result<Place, String>, bool)>;
     let placed: Arc<Mutex<Placed>> = Arc::default();
