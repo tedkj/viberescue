@@ -2651,7 +2651,9 @@ pub const REPORT_ON_SOURCE: &str = "that folder is on the disk being rescued, an
 /// (a disk that dropped off gives its number to the next one plugged in). A source that answers
 /// without its disks is judged by those it had then. Disks that cannot be told apart are
 /// refused, as the report asks nothing. The job's own destination volume, by the identity every
-/// Resume checks it with, is always let through: the rescue writes every file there.
+/// Resume checks it with, is always let through: the rescue writes every file there. A job saved
+/// with a share (no serial or GUID) has its share looked up only to let through a folder whose
+/// disks cannot be told apart, so a share that is off never holds up a save elsewhere.
 fn report_off_source(world: Arc<dyn World>, check: Duration, src_root: &[u16], src_disks: Option<Vec<u32>>, meta: &Meta, dest: Arc<dyn crate::dest::Dest>, path: &[u16]) -> Result<(), String> {
     let mut folder = win::parent(path).to_vec();
     if folder.last() == Some(&u16::from(b':')) {
@@ -2664,16 +2666,16 @@ fn report_off_source(world: Arc<dyn World>, check: Duration, src_root: &[u16], s
     // The folder's place, and whether it is the job's own destination.
     type Placed = Option<(Result<Place, String>, bool)>;
     let placed: Arc<Mutex<Placed>> = Arc::default();
-    let (p2, root, m2) = (placed.clone(), src_root.to_vec(), meta.clone());
+    let (p2, root, m2, w1) = (placed.clone(), src_root.to_vec(), meta.clone(), world.clone());
     let src = watched(&Arc::new(AtomicUsize::new(0)), check, move |w| {
-        let place = w.op(|| world.place(&folder));
-        let own = place.as_ref().is_ok_and(|p| w.op(|| the_jobs_dest(&*world, &*dest, &m2, p)));
+        let place = w.op(|| w1.place(&folder));
+        let own = place.as_ref().is_ok_and(|p| the_jobs_volume(&m2, p));
         let answered = place.is_ok() && !own;
         *lock(&p2) = Some((place, own));
         answered.then(|| {
-            let local = w.op(|| world.local(&root));
+            let local = w.op(|| w1.local(&root));
             // Asked only when the source does not answer; a GUID not known is taken as there.
-            let there = local.is_ok() || m2.source.volume_guid.is_empty() || w.op(|| world.volume_there(&win::w(&m2.source.volume_guid)));
+            let there = local.is_ok() || m2.source.volume_guid.is_empty() || w.op(|| w1.volume_there(&win::w(&m2.source.volume_guid)));
             (local, there)
         })
     });
@@ -2706,20 +2708,36 @@ fn report_off_source(world: Arc<dyn World>, check: Duration, src_root: &[u16], s
     };
     match pair(&src, &place) {
         Verdict::Refused(_) => Err(REPORT_ON_SOURCE.into()),
-        Verdict::Unproven { .. } => Err(REPORT_UNPROVEN.into()),
+        // The share's own lookup goes over the network: asked only here, after the folder has
+        // answered, on a watchdog of its own. A share that does not answer in time is not proven.
+        Verdict::Unproven { .. } => {
+            let m2 = meta.clone();
+            match watched(&Arc::new(AtomicUsize::new(0)), check, move |w| w.op(|| the_share_jobs_dest(&*world, &*dest, &m2, &place))) {
+                Ok(true) => Ok(()),
+                _ => Err(REPORT_UNPROVEN.into()),
+            }
+        }
         Verdict::Ok { .. } => Ok(()),
     }
 }
 
 /// The folder is on the job's own destination volume, by the identity every Resume checks it
-/// with (`check_dest_again`): its volume serial and GUID name as saved. A destination saved with
-/// neither (a share saved by its UNC path, now judged one of this PC's volumes) is the volume the
-/// job's folder is on now, while that folder holds the job's marker.
-fn the_jobs_dest(world: &dyn World, dest: &dyn crate::dest::Dest, meta: &Meta, place: &Place) -> bool {
+/// with (`check_dest_again`): its volume serial and GUID name as saved. Nothing in it waits on a
+/// disk or the network.
+fn the_jobs_volume(meta: &Meta, place: &Place) -> bool {
+    let Place::Local(l) = place else { return false };
+    let d = &meta.dest;
+    (d.serial != 0 || !d.guid.is_empty()) && d.unc.is_empty() && (d.serial == 0 || l.ident.serial == d.serial) && (d.guid.is_empty() || win::lossy(&l.guid).eq_ignore_ascii_case(&d.guid))
+}
+
+/// For a destination saved with neither a volume serial nor a GUID (a share saved by its UNC
+/// path, now judged one of this PC's volumes): the folder is on the volume the job's folder is on
+/// now, while that folder holds the job's marker.
+fn the_share_jobs_dest(world: &dyn World, dest: &dyn crate::dest::Dest, meta: &Meta, place: &Place) -> bool {
     let Place::Local(l) = place else { return false };
     let d = &meta.dest;
     if d.serial != 0 || !d.guid.is_empty() {
-        return d.unc.is_empty() && (d.serial == 0 || l.ident.serial == d.serial) && (d.guid.is_empty() || win::lossy(&l.guid).eq_ignore_ascii_case(&d.guid));
+        return false;
     }
     let Some(root) = win::units_unhex(&d.root) else { return false };
     matches!(world.place(&root), Ok(Place::Local(j)) if j.ident.serial != 0 && j.ident.serial == l.ident.serial && win::lossy(&j.guid).eq_ignore_ascii_case(&win::lossy(&l.guid))) && crate::rescue::dest_is_ours(dest, meta)
