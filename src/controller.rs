@@ -267,6 +267,8 @@ pub(crate) struct Ready {
     pub(crate) lock: Option<Arc<state::JobLock>>,
     /// The lock on the source's disks (`disk_lock`), held until the job ends.
     pub(crate) disk: Option<crate::companion::DiskLock>,
+    /// The physical disks the source lay on when it last answered (None: Windows did not tell).
+    pub(crate) src_disks: Option<Vec<u32>>,
 }
 
 struct JobRun {
@@ -287,6 +289,9 @@ struct JobRun {
     rate: (Instant, u64, f64),
     /// The lock on the source's disks, let go when the job ends.
     disk: Option<crate::companion::DiskLock>,
+    /// The source's physical disks as of Start or the last Resume: what Save report judges a
+    /// folder by when the source does not answer now.
+    src_disks: Option<Vec<u32>>,
 }
 
 /// A job found at start that was running when the app last ended.
@@ -1190,7 +1195,7 @@ impl App {
             lock(&inbox).push(Msg::Engine { epoch, e });
             wake();
         });
-        self.st.borrow_mut().job = Some(JobRun { epoch, run, meta: r.meta, src_root: r.src_root, slot: r.slot, source: r.source, dest: r.dest, root, paused: None, ended: None, stopping: false, resuming: false, rate: (Instant::now(), 0, 0.0), disk: r.disk });
+        self.st.borrow_mut().job = Some(JobRun { epoch, run, meta: r.meta, src_root: r.src_root, slot: r.slot, source: r.source, dest: r.dest, root, paused: None, ended: None, stopping: false, resuming: false, rate: (Instant::now(), 0, 0.0), disk: r.disk, src_disks: r.src_disks });
         self.st.borrow_mut().told_lost = false;
         self.tiers.set_vec(Vec::new());
         let w = self.me();
@@ -1409,6 +1414,8 @@ impl App {
                         j.meta.dest.disk_serial.clone_from(&serial);
                         j.run.ctl.keep_disk(model, serial);
                     }
+                    // A disk plugged in again can come back under another number.
+                    j.src_disks = kept.src_disks;
                     j.paused = None;
                     j.run.ctl.resume();
                     None
@@ -1510,10 +1517,10 @@ impl App {
         let tech = clean_max(ui.get_report_tech().as_str(), 200);
         let t2 = tech.clone();
         self.save_prefs(move |p| p.tech = t2.clone());
-        let (model, meta, running, dir, src_root) = {
+        let (model, meta, running, dir, src_root, src_disks) = {
             let st = self.st.borrow();
             let Some(j) = st.job.as_ref() else { return };
-            (j.run.model.clone(), j.meta.clone(), j.ended.is_none(), j.root.clone(), j.src_root.clone())
+            (j.run.model.clone(), j.meta.clone(), j.ended.is_none(), j.root.clone(), j.src_root.clone(), j.src_disks.clone())
         };
         let (world, check) = (self.svc.world.clone(), self.timing.check);
         let seq = {
@@ -1534,7 +1541,7 @@ impl App {
             Box::new(move |p| {
                 let r = match p {
                     None => Err(String::new()),
-                    Some(path) => report_off_source(world, check, &src_root, meta.source.serial, &path).and_then(|_| write_report(&model, &meta, running, customer, tech, &path)).map(|_| path),
+                    Some(path) => report_off_source(world, check, &src_root, src_disks, &meta, &path).and_then(|_| write_report(&model, &meta, running, customer, tech, &path)).map(|_| path),
                 };
                 lock(&inbox).push(Msg::Report { seq, r });
                 wake();
@@ -2220,6 +2227,8 @@ pub(crate) struct Anyway {
 pub(crate) struct Kept {
     pub(crate) unproven: bool,
     pub(crate) disk: Option<(String, String)>,
+    /// The source's physical disks as they answered now.
+    pub(crate) src_disks: Option<Vec<u32>>,
 }
 
 impl From<String> for Again {
@@ -2469,7 +2478,7 @@ pub(crate) fn prepare_start(world: &dyn World, kind: SourceKind, src_path: &[u16
         }
         Place::Remote { unc, .. } => meta.dest.unc = win::lossy(unc),
     }
-    Ok(Ready { meta, kind, src_root: root, source, dest, slot, replay: None, note, lock: None, disk })
+    Ok(Ready { meta, kind, src_root: root, source, dest, slot, replay: None, note, lock: None, disk, src_disks: local.disks })
 }
 
 /// Said when the source's disk is being read by another VibeRescue.
@@ -2560,7 +2569,7 @@ pub(crate) fn check_dest_again(world: &dyn World, meta: &Meta, dest: &dyn crate:
         // A yes covers everything asked now (what was said yes to before included).
         return Err(Again::Ask { text: texts.join("\n\n"), anyway: need });
     }
-    Ok(Kept { unproven: need.pair, disk })
+    Ok(Kept { unproven: need.pair, disk, src_disks: local.disks })
 }
 
 /// A job read back after a crash: its lock held first (taken with the offer, or now), then the
@@ -2628,7 +2637,7 @@ fn prepare_resume(world: Arc<dyn World>, mut meta: Meta, dir: &Path, hwnd: isize
     let source = world.source(&root, slot.clone()).map_err(|e| format!("The source does not answer: {}.", crate::host::error_text(e)))?;
     meta.source.volume_guid = win::lossy(&vol);
     let kind = meta.kind;
-    Ok(Ready { meta, kind, src_root: root, source, dest, slot, replay: Some(replay), note: Some("Resumed: every part found on the destination is checked against its hashes before it is trusted.".into()), lock, disk })
+    Ok(Ready { meta, kind, src_root: root, source, dest, slot, replay: Some(replay), note: Some("Resumed: every part found on the destination is checked against its hashes before it is trusted.".into()), lock, disk, src_disks: kept.src_disks })
 }
 
 /// What Save report answers for a folder on the source's disk.
@@ -2636,10 +2645,12 @@ pub const REPORT_ON_SOURCE: &str = "that folder is on the disk being rescued, an
 
 /// A report is never saved on the source's disk (on the dialog's thread, before anything is
 /// written): the folder picked is judged against the source by the test the destination gets
-/// (the same volume, inside each other, a physical disk in common). Disks Windows cannot tell
-/// apart are let through, as the job's own destination was. A source that does not answer now, or
-/// not within `check`, is still known by its volume serial.
-fn report_off_source(world: Arc<dyn World>, check: Duration, src_root: &[u16], src_serial: u64, path: &[u16]) -> Result<(), String> {
+/// (the same volume, inside each other, a physical disk in common). A source that does not answer
+/// now, or not within `check`, is judged as it was at Start or the last Resume: its volume serial
+/// and GUID, its root and its physical disks. Disks that cannot be told apart are refused, as the
+/// report asks nothing; only the job's own destination volume, which the user said yes to at
+/// Start or a Resume, is let through then.
+fn report_off_source(world: Arc<dyn World>, check: Duration, src_root: &[u16], src_disks: Option<Vec<u32>>, meta: &Meta, path: &[u16]) -> Result<(), String> {
     let mut folder = win::parent(path).to_vec();
     if folder.last() == Some(&u16::from(b':')) {
         folder.push(win::BACKSLASH);
@@ -2662,12 +2673,23 @@ fn report_off_source(world: Arc<dyn World>, check: Duration, src_root: &[u16], s
         Some(Err(_)) => return Err(REPORT_NO_PLACE.into()),
         None => return Err(REPORT_NO_ANSWER.into()),
     };
-    let same = match src {
-        Ok(Some(Ok(src))) => matches!(pair(&src, &place), Verdict::Refused(_)),
-        _ => matches!(&place, Place::Local(l) if src_serial != 0 && l.ident.serial == src_serial),
+    let src = match src {
+        Ok(Some(Ok(src))) => src,
+        // A failing disk often fails or hangs right here: judged as it was last seen, so another
+        // partition of the same disk is still caught by its disks.
+        _ => Local { guid: win::w(&meta.source.volume_guid), final_path: src_root.to_vec(), ident: win::Ident { serial: meta.source.serial, ..Default::default() }, disks: src_disks, fs: String::new() },
     };
-    if same { Err(REPORT_ON_SOURCE.into()) } else { Ok(()) }
+    let d = &meta.dest;
+    let the_jobs_yes = d.unproven && matches!(&place, Place::Local(l) if d.serial != 0 && l.ident.serial == d.serial && win::lossy(&l.guid).eq_ignore_ascii_case(&d.guid));
+    match pair(&src, &place) {
+        Verdict::Refused(_) => Err(REPORT_ON_SOURCE.into()),
+        Verdict::Unproven { .. } if !the_jobs_yes => Err(REPORT_UNPROVEN.into()),
+        Verdict::Unproven { .. } | Verdict::Ok { .. } => Ok(()),
+    }
 }
+
+/// What Save report answers for a folder whose disks cannot be told apart from the source's.
+pub const REPORT_UNPROVEN: &str = "Windows cannot tell whether that folder is on the disk being rescued, so nothing was written there. Save it in the rescue's folder on the destination, or on another disk.";
 
 /// What Save report answers for a folder whose disk does not answer in time.
 const REPORT_NO_ANSWER: &str = "that folder does not answer: Windows is waiting on its disk. Pick a folder on another disk.";
