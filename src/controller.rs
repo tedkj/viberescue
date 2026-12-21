@@ -2647,10 +2647,10 @@ pub const REPORT_ON_SOURCE: &str = "that folder is on the disk being rescued, an
 /// written): the folder picked is judged against the source by the test the destination gets
 /// (the same volume, inside each other, a physical disk in common). A source that does not answer
 /// now, or not within `check`, is judged as it was at Start or the last Resume: its volume serial
-/// and GUID, its root and its physical disks, the disks only while its volume is still attached
-/// (a disk that dropped off gives its number to the next one plugged in). A source that answers
-/// without its disks is judged by those it had then. Disks that cannot be told apart are
-/// refused, as the report asks nothing. The job's own destination volume, by the identity every
+/// and GUID, its root and its physical disks; once its volume is gone, a folder on one of those
+/// disks is not proven rather than on the source (the disk can still be there, or its number can
+/// be another disk's now). A source that answers without its disks is judged by those it had
+/// then. Disks that cannot be told apart are refused, as the report asks nothing. The job's own destination volume, by the identity every
 /// Resume checks it with, is always let through: the rescue writes every file there. A job saved
 /// with a share (no serial or GUID) has its share looked up only to let through a folder whose
 /// disks cannot be told apart, so a share that is off never holds up a save elsewhere.
@@ -2687,6 +2687,8 @@ fn report_off_source(world: Arc<dyn World>, check: Duration, src_root: &[u16], s
         Some((Err(_), _)) => return Err(REPORT_NO_PLACE.into()),
         None => return Err(REPORT_NO_ANSWER.into()),
     };
+    // The disks a source whose volume is gone was on: none of them is proof of the same disk now.
+    let mut was_on = None;
     let src = match src {
         Ok(Some((Ok(mut src), _))) => {
             // A dying disk can stop describing itself while it still answers: its disks as last seen.
@@ -2697,16 +2699,29 @@ fn report_off_source(world: Arc<dyn World>, check: Duration, src_root: &[u16], s
         }
         // A failing disk often fails or hangs right here: judged as it was last seen, so another
         // partition of the same disk is still caught by its disks. A source whose volume is gone
-        // (and one that hangs is still there) is judged by its serial, GUID and root only: its old
-        // disk numbers may belong to another disk now. Known but none: the folder's disks must
+        // (and one that hangs is still there) is judged by its serial, GUID and root first: its
+        // old disk numbers may belong to another disk now. Known but none: the folder's disks must
         // still be told, so a place Windows cannot trace stays refused.
         r => {
             let gone = matches!(r, Ok(Some((_, false))));
-            let disks = if gone { src_disks.map(|_| Vec::new()) } else { src_disks };
+            let disks = if gone {
+                was_on.clone_from(&src_disks);
+                src_disks.map(|_| Vec::new())
+            } else {
+                src_disks
+            };
             Local { guid: win::w(&meta.source.volume_guid), final_path: src_root.to_vec(), ident: win::Ident { serial: meta.source.serial, ..Default::default() }, disks, fs: String::new() }
         }
     };
-    match pair(&src, &place) {
+    // A volume that went away does not take its disk with it (a detached VHDX leaves the drive
+    // its file is on; a disk whose partition is lost stays), and nothing Windows tells here shows
+    // that another device has the number now: a folder on one of those disks is not proven.
+    let reused = |p: &Place| matches!((p, &was_on), (Place::Local(l), Some(a)) if l.disks.as_ref().is_some_and(|b| a.iter().any(|x| b.contains(x))));
+    let verdict = match pair(&src, &place) {
+        Verdict::Ok { warnings } if reused(&place) => Verdict::Unproven { warnings },
+        v => v,
+    };
+    match verdict {
         Verdict::Refused(_) => Err(REPORT_ON_SOURCE.into()),
         // The share's own lookup goes over the network: asked only here, after the folder has
         // answered, on a watchdog of its own. A share that does not answer in time is not proven.
