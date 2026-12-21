@@ -111,6 +111,20 @@ pub fn extents_of(guid: &[u16]) -> Option<Vec<u32>> {
     Some(d)
 }
 
+/// The volume is still attached: its device opens (no access, a query only). Only Windows saying
+/// the device is not there counts as gone; any other failure is taken as still there.
+pub fn volume_there(guid: &[u16]) -> bool {
+    let z = win::z(&volume_device(guid));
+    // SAFETY: no access rights: the device is only opened and closed; the handle is owned below.
+    let h = unsafe { CreateFileW(z.as_ptr(), 0, FILE_SHARE_READ | FILE_SHARE_WRITE, std::ptr::null(), OPEN_EXISTING, 0, std::ptr::null_mut()) };
+    if Handle::valid(h).is_some() {
+        return true;
+    }
+    // SAFETY: reads the calling thread's last error, set by the failed open just above.
+    let e = unsafe { GetLastError() };
+    !matches!(e, ERROR_FILE_NOT_FOUND | ERROR_PATH_NOT_FOUND | ERROR_NO_SUCH_DEVICE | ERROR_DEVICE_NOT_CONNECTED)
+}
+
 /// `\\.\PhysicalDrive<n>`, opened with no access (a query only).
 fn open_disk(n: u32) -> Option<Handle> {
     let z = win::z(&win::w(&format!(r"\\.\PhysicalDrive{n}")));

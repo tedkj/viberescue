@@ -37,6 +37,12 @@ pub trait World: Send + Sync {
     /// at `rel` has the root's file id, and whose label matches (the GUID may differ on another
     /// PC). Some((volume GUID path, root)).
     fn find_source(&self, serial: u64, root_id: &str, label: &str, rel: &[u16]) -> Option<(Vec<u16>, Vec<u16>)>;
+    /// The volume (`\\?\Volume{…}\`) is still attached, as far as Windows tells: a disk that
+    /// dropped off the bus gives up its number to the next disk plugged in. A world that cannot
+    /// tell says it is there.
+    fn volume_there(&self, _guid: &[u16]) -> bool {
+        true
+    }
 }
 
 /// The machine itself.
@@ -124,5 +130,9 @@ impl World for RealWorld {
             }
         }
         None
+    }
+
+    fn volume_there(&self, guid: &[u16]) -> bool {
+        identity::volume_there(guid)
     }
 }

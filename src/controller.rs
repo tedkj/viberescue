@@ -1517,10 +1517,10 @@ impl App {
         let tech = clean_max(ui.get_report_tech().as_str(), 200);
         let t2 = tech.clone();
         self.save_prefs(move |p| p.tech = t2.clone());
-        let (model, meta, running, dir, src_root, src_disks) = {
+        let (model, meta, running, dir, src_root, src_disks, dest) = {
             let st = self.st.borrow();
             let Some(j) = st.job.as_ref() else { return };
-            (j.run.model.clone(), j.meta.clone(), j.ended.is_none(), j.root.clone(), j.src_root.clone(), j.src_disks.clone())
+            (j.run.model.clone(), j.meta.clone(), j.ended.is_none(), j.root.clone(), j.src_root.clone(), j.src_disks.clone(), j.dest.clone())
         };
         let (world, check) = (self.svc.world.clone(), self.timing.check);
         let seq = {
@@ -1541,7 +1541,7 @@ impl App {
             Box::new(move |p| {
                 let r = match p {
                     None => Err(String::new()),
-                    Some(path) => report_off_source(world, check, &src_root, src_disks, &meta, &path).and_then(|_| write_report(&model, &meta, running, customer, tech, &path)).map(|_| path),
+                    Some(path) => report_off_source(world, check, &src_root, src_disks, &meta, dest, &path).and_then(|_| write_report(&model, &meta, running, customer, tech, &path)).map(|_| path),
                 };
                 lock(&inbox).push(Msg::Report { seq, r });
                 wake();
@@ -2647,45 +2647,82 @@ pub const REPORT_ON_SOURCE: &str = "that folder is on the disk being rescued, an
 /// written): the folder picked is judged against the source by the test the destination gets
 /// (the same volume, inside each other, a physical disk in common). A source that does not answer
 /// now, or not within `check`, is judged as it was at Start or the last Resume: its volume serial
-/// and GUID, its root and its physical disks. Disks that cannot be told apart are refused, as the
-/// report asks nothing; only the job's own destination volume, which the user said yes to at
-/// Start or a Resume, is let through then.
-fn report_off_source(world: Arc<dyn World>, check: Duration, src_root: &[u16], src_disks: Option<Vec<u32>>, meta: &Meta, path: &[u16]) -> Result<(), String> {
+/// and GUID, its root and its physical disks, the disks only while its volume is still attached
+/// (a disk that dropped off gives its number to the next one plugged in). A source that answers
+/// without its disks is judged by those it had then. Disks that cannot be told apart are
+/// refused, as the report asks nothing. The job's own destination volume, by the identity every
+/// Resume checks it with, is always let through: the rescue writes every file there.
+fn report_off_source(world: Arc<dyn World>, check: Duration, src_root: &[u16], src_disks: Option<Vec<u32>>, meta: &Meta, dest: Arc<dyn crate::dest::Dest>, path: &[u16]) -> Result<(), String> {
     let mut folder = win::parent(path).to_vec();
     if folder.last() == Some(&u16::from(b':')) {
         folder.push(win::BACKSLASH);
     }
-    // Both looks under the Resume's watchdog, so a dying disk never keeps the save busy. A count
+    // Every look under the Resume's watchdog, so a dying disk never keeps the save busy. A count
     // of its own: a save given up on never holds up a Resume. The folder's answer is kept apart,
-    // for the serial comparison when the source is what hangs.
-    let placed: Arc<Mutex<Option<Result<Place, String>>>> = Arc::default();
-    let (p2, root) = (placed.clone(), src_root.to_vec());
+    // for the serial comparison when the source is what hangs. The job's own destination never
+    // waits on the source.
+    // The folder's place, and whether it is the job's own destination.
+    type Placed = Option<(Result<Place, String>, bool)>;
+    let placed: Arc<Mutex<Placed>> = Arc::default();
+    let (p2, root, m2) = (placed.clone(), src_root.to_vec(), meta.clone());
     let src = watched(&Arc::new(AtomicUsize::new(0)), check, move |w| {
         let place = w.op(|| world.place(&folder));
-        let answered = place.is_ok();
-        *lock(&p2) = Some(place);
-        answered.then(|| w.op(|| world.local(&root)))
+        let own = place.as_ref().is_ok_and(|p| w.op(|| the_jobs_dest(&*world, &*dest, &m2, p)));
+        let answered = place.is_ok() && !own;
+        *lock(&p2) = Some((place, own));
+        answered.then(|| {
+            let local = w.op(|| world.local(&root));
+            // Asked only when the source does not answer; a GUID not known is taken as there.
+            let there = local.is_ok() || m2.source.volume_guid.is_empty() || w.op(|| world.volume_there(&win::w(&m2.source.volume_guid)));
+            (local, there)
+        })
     });
     let place = match lock(&placed).take() {
-        Some(Ok(p)) => p,
+        Some((_, true)) => return Ok(()),
+        Some((Ok(p), false)) => p,
         // A folder whose disk cannot be told is refused like one that does not answer: on a
         // failing source, reading its identity can fail while a file can still be made there.
-        Some(Err(_)) => return Err(REPORT_NO_PLACE.into()),
+        Some((Err(_), _)) => return Err(REPORT_NO_PLACE.into()),
         None => return Err(REPORT_NO_ANSWER.into()),
     };
     let src = match src {
-        Ok(Some(Ok(src))) => src,
+        Ok(Some((Ok(mut src), _))) => {
+            // A dying disk can stop describing itself while it still answers: its disks as last seen.
+            if src.disks.is_none() {
+                src.disks = src_disks;
+            }
+            src
+        }
         // A failing disk often fails or hangs right here: judged as it was last seen, so another
-        // partition of the same disk is still caught by its disks.
-        _ => Local { guid: win::w(&meta.source.volume_guid), final_path: src_root.to_vec(), ident: win::Ident { serial: meta.source.serial, ..Default::default() }, disks: src_disks, fs: String::new() },
+        // partition of the same disk is still caught by its disks. A source whose volume is gone
+        // (and one that hangs is still there) is judged by its serial, GUID and root only: its old
+        // disk numbers may belong to another disk now. Known but none: the folder's disks must
+        // still be told, so a place Windows cannot trace stays refused.
+        r => {
+            let gone = matches!(r, Ok(Some((_, false))));
+            let disks = if gone { src_disks.map(|_| Vec::new()) } else { src_disks };
+            Local { guid: win::w(&meta.source.volume_guid), final_path: src_root.to_vec(), ident: win::Ident { serial: meta.source.serial, ..Default::default() }, disks, fs: String::new() }
+        }
     };
-    let d = &meta.dest;
-    let the_jobs_yes = d.unproven && matches!(&place, Place::Local(l) if d.serial != 0 && l.ident.serial == d.serial && win::lossy(&l.guid).eq_ignore_ascii_case(&d.guid));
     match pair(&src, &place) {
         Verdict::Refused(_) => Err(REPORT_ON_SOURCE.into()),
-        Verdict::Unproven { .. } if !the_jobs_yes => Err(REPORT_UNPROVEN.into()),
-        Verdict::Unproven { .. } | Verdict::Ok { .. } => Ok(()),
+        Verdict::Unproven { .. } => Err(REPORT_UNPROVEN.into()),
+        Verdict::Ok { .. } => Ok(()),
     }
+}
+
+/// The folder is on the job's own destination volume, by the identity every Resume checks it
+/// with (`check_dest_again`): its volume serial and GUID name as saved. A destination saved with
+/// neither (a share saved by its UNC path, now judged one of this PC's volumes) is the volume the
+/// job's folder is on now, while that folder holds the job's marker.
+fn the_jobs_dest(world: &dyn World, dest: &dyn crate::dest::Dest, meta: &Meta, place: &Place) -> bool {
+    let Place::Local(l) = place else { return false };
+    let d = &meta.dest;
+    if d.serial != 0 || !d.guid.is_empty() {
+        return d.unc.is_empty() && (d.serial == 0 || l.ident.serial == d.serial) && (d.guid.is_empty() || win::lossy(&l.guid).eq_ignore_ascii_case(&d.guid));
+    }
+    let Some(root) = win::units_unhex(&d.root) else { return false };
+    matches!(world.place(&root), Ok(Place::Local(j)) if j.ident.serial != 0 && j.ident.serial == l.ident.serial && win::lossy(&j.guid).eq_ignore_ascii_case(&win::lossy(&l.guid))) && crate::rescue::dest_is_ours(dest, meta)
 }
 
 /// What Save report answers for a folder whose disks cannot be told apart from the source's.
