@@ -46,7 +46,7 @@ pub const NOTHING_MISSING: &str = "Everything was copied.";
 /// The same for a source laid out as a whole drive, after `LEFT_OUT`.
 pub const NOTHING_ELSE_MISSING: &str = "Everything else was copied.";
 /// A source laid out as a whole drive: what the walk never goes into (`tiers::SYSTEM_FOLDERS`).
-pub const LEFT_OUT: &str = "The Windows, Program Files, Program Files (x86) and Recovery folders and the recycle bin at the top of the drive are never copied. If you kept files of your own there, they are not in the copy.";
+pub const LEFT_OUT: &str = "The Windows, Program Files, Program Files (x86) and Recovery folders and the recycle bin at the top of the source are never copied. If you kept files of your own there, they are not in the copy.";
 /// The tiers no walk got through: none of their files is known, so none is listed.
 pub const NOT_THROUGH: &str = "Parts not gone through, so nothing in them was copied: {0}.";
 /// Nothing is listed as missing, but the job did not get to its end.
