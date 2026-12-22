@@ -404,8 +404,17 @@ pub fn html(f: &Facts) -> String {
     }
     // What was not copied, by folder.
     h.push_str(&format!("<h3>{}</h3>\n", esc(rt::NOT_COPIED)));
+    // A tier not gone through has no rows: its files are not known, so it is named instead.
+    let not_through: Vec<&str> = f.tiers.iter().filter(|t| !t.walked).map(|t| rt::tier(t.tier)).collect();
+    if !not_through.is_empty() {
+        h.push_str(&format!("<p>{}</p>\n", esc(&fill(rt::NOT_THROUGH, &[not_through.join("; ")]))));
+    }
     if f.rows.is_empty() {
-        h.push_str(&format!("<p>{}</p>\n", esc(rt::NOTHING_MISSING)));
+        if not_through.is_empty() {
+            // No tiers at all: it ended before the source's folders were read.
+            let finished = !f.running && !f.stopped && !f.tiers.is_empty();
+            h.push_str(&format!("<p>{}</p>\n", esc(if finished { rt::NOTHING_MISSING } else { rt::NOT_DONE })));
+        }
     } else {
         let mut by: std::collections::BTreeMap<Vec<u16>, Vec<&Row>> = std::collections::BTreeMap::new();
         for r in &f.rows {

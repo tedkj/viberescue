@@ -41,7 +41,12 @@ pub const PARTLY_N: &str = "{0} files were partly saved: some parts of them coul
 pub const ONLINE_ONE: &str = "1 file is still in OneDrive, not on this disk: it is not lost.";
 pub const ONLINE_N: &str = "{0} files are still in OneDrive, not on this disk: they are not lost.";
 pub const NOT_COPIED: &str = "What was not copied";
+/// Only when every tier was gone through and the job finished with nothing left out.
 pub const NOTHING_MISSING: &str = "Everything was copied.";
+/// The tiers no walk got through: none of their files is known, so none is listed.
+pub const NOT_THROUGH: &str = "Parts not gone through, so nothing in them was copied: {0}.";
+/// Nothing is listed as missing, but the job did not get to its end.
+pub const NOT_DONE: &str = "The rescue had not finished when this report was made, so there may be more.";
 pub const IN_FOLDER: &str = "{0} ({1})";
 pub const TOP_FOLDER: &str = "(top level)";
 pub const WHAT_NOW: &str = "What to do now";
