@@ -23,6 +23,10 @@ It doesn't image disks, undelete files, repair a damaged file system, read non-W
 systems (ext4, HFS+, APFS), copy encrypted (EFS) files, copy from network shares or read SMART
 values (VibeCheckup does that).
 
+A rescue of a whole drive does not copy the Windows, Program Files, Program Files (x86) and
+Recovery folders or the recycle bin at the top of that drive. If you kept files of your own in one
+of those folders, pick that folder as the source to rescue it.
+
 ## What it touches on your PC
 
 - **Admin rights:** only to read another user's profile (the usual case for a disk taken out of

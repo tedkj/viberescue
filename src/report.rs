@@ -404,6 +404,11 @@ pub fn html(f: &Facts) -> String {
     }
     // What was not copied, by folder.
     h.push_str(&format!("<h3>{}</h3>\n", esc(rt::NOT_COPIED)));
+    // Only a whole drive has a rest of the disk; its system folders are in no tier and no row.
+    let drive = f.tiers.iter().any(|t| t.tier == 3);
+    if drive {
+        h.push_str(&format!("<p>{}</p>\n", esc(rt::LEFT_OUT)));
+    }
     // A tier not gone through has no rows: its files are not known, so it is named instead.
     let not_through: Vec<&str> = f.tiers.iter().filter(|t| !t.walked).map(|t| rt::tier(t.tier)).collect();
     if !not_through.is_empty() {
@@ -413,7 +418,8 @@ pub fn html(f: &Facts) -> String {
         if not_through.is_empty() {
             // No tiers at all: it ended before the source's folders were read.
             let finished = !f.running && !f.stopped && !f.tiers.is_empty();
-            h.push_str(&format!("<p>{}</p>\n", esc(if finished { rt::NOTHING_MISSING } else { rt::NOT_DONE })));
+            let all = if drive { rt::NOTHING_ELSE_MISSING } else { rt::NOTHING_MISSING };
+            h.push_str(&format!("<p>{}</p>\n", esc(if finished { all } else { rt::NOT_DONE })));
         }
     } else {
         let mut by: std::collections::BTreeMap<Vec<u16>, Vec<&Row>> = std::collections::BTreeMap::new();
