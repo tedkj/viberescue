@@ -203,15 +203,17 @@ pub struct TierCount {
     pub not: u64,
     /// Folders that could not be read (after pass 2), cache folders skipped.
     pub folders_unread: u64,
+    /// Folders that could not be listed in pass 1 and wait for pass 2.
+    pub folders_waiting: u64,
     pub caches: u64,
     /// Links to places outside the source, not followed.
     pub links: u64,
 }
 
 impl TierCount {
-    /// Every walked file has a final answer.
+    /// Every walked file has a final answer, and no folder waits to be listed.
     pub fn finished(&self) -> bool {
-        self.walked && self.done + self.partly + self.not == self.files
+        self.walked && self.done + self.partly + self.not == self.files && self.folders_waiting == 0
     }
 }
 
@@ -257,16 +259,16 @@ impl Model {
         self.tiers.iter().find(|c| c.tier == t)
     }
 
-    /// What the job never saw into, over all tiers: (folders that could not be read, links not
-    /// followed). Neither is a file, so `not` does not count them; with either, "all saved"
-    /// would say more than is known.
+    /// What the job never saw into, over all tiers: (folders that could not be read, those that
+    /// still wait for pass 2 included, links not followed). Neither is a file, so `not` does not
+    /// count them; with either, "all saved" would say more than is known.
     ///
     /// A folder several tiers pass through (Users, a profile, AppData's way to the mail stores)
     /// has an item in each of them, so that each tier tries it again and none of them says "all
     /// saved"; here it is the one folder it is.
     pub fn unseen(&self) -> (u64, u64) {
         let mut seen = std::collections::HashSet::new();
-        let folders = self.items.iter().zip(&self.out).filter(|(it, o)| !it.kind.is_file() && matches!(o, Some(Outcome::Not { why, .. }) if *why != Why::Cache) && seen.insert(&it.rel)).count() as u64;
+        let folders = self.items.iter().zip(&self.out).filter(|(it, o)| !it.kind.is_file() && matches!(o, Some(Outcome::Not { why, .. } | Outcome::Deferred { why, .. }) if *why != Why::Cache) && seen.insert(&it.rel)).count() as u64;
         (folders, self.tiers.iter().map(|t| t.links).sum())
     }
 
@@ -333,6 +335,11 @@ impl Model {
                 add(&mut self.deferred);
                 if let Some(c) = c {
                     add(&mut c.deferred);
+                }
+            }
+            Outcome::Deferred { .. } => {
+                if let Some(c) = c {
+                    add(&mut c.folders_waiting);
                 }
             }
             Outcome::Not { .. } if file => {

@@ -1246,15 +1246,15 @@ impl App {
                     (m.done, m.files, m.partly, m.not, m.unseen())
                 };
                 self.tick.stop();
+                // A folder that could not be read or a link not followed is no file: said here too,
+                // never behind "all saved" or the count of a stopped rescue.
+                let unseen = crate::job::unseen_text(done.4.0, done.4.1);
+                let space = if unseen.is_empty() { "" } else { " " };
                 let t = if stopped {
-                    format!("Stopped: {} of {} files saved. Save report… lists what was not copied.", fmt::count(done.0), fmt::count(done.1))
+                    format!("Stopped: {} of {} files saved.{space}{unseen} Save report… lists what was not copied.", fmt::count(done.0), fmt::count(done.1))
                 } else if done.2 + done.3 == 0 && done.4 == (0, 0) {
                     format!("Rescue finished: all {} files saved and verified.", fmt::count(done.1))
                 } else {
-                    // A folder that could not be read or a link not followed is no file: said
-                    // here too, never behind "all saved".
-                    let unseen = crate::job::unseen_text(done.4.0, done.4.1);
-                    let space = if unseen.is_empty() { "" } else { " " };
                     format!("Rescue finished: {} of {} files saved, {} partly, {} not copied.{space}{unseen} Save report… says which and why.", fmt::count(done.0), fmt::count(done.1), fmt::count(done.2), fmt::count(done.3))
                 };
                 self.toast(&t, if stopped { ToastKind::Info } else { ToastKind::Ok }, None);
@@ -2095,6 +2095,9 @@ impl App {
                 }
                 if t.folders_unread > 0 {
                     line.push_str(&format!(" · {} folder{} not read", t.folders_unread, if t.folders_unread == 1 { "" } else { "s" }));
+                }
+                if t.folders_waiting > 0 {
+                    line.push_str(&format!(" · {} folder{} not read yet", t.folders_waiting, if t.folders_waiting == 1 { "" } else { "s" }));
                 }
                 if t.links > 0 {
                     line.push_str(&format!(" · {} link{} not followed", t.links, if t.links == 1 { "" } else { "s" }));
