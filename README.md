@@ -257,7 +257,7 @@ Paths shortened:
 > VibeRescue-cli.exe check C:\...\disk\src --to C:\...\disk\dest
 {
   "app": "viberescue",
-  "version": "0.2.5",
+  "version": "0.3.0",
   "contract": 2,
   "elevated": false,
   "command": "check",
@@ -318,7 +318,7 @@ Source Developer Ted Kenneth Johansen" (the certificate's name): right-click the
 Digital Signatures. Compare the installer's SHA-256 with the one on the release page:
 
 ```powershell
-Get-FileHash .\VibeRescue_0.2.5_x64-setup.exe
+Get-FileHash .\VibeRescue_0.3.0_x64-setup.exe
 ```
 
 Builds are not reproducible yet. The hash and the signature show that your download is the
