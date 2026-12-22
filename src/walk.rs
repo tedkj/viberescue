@@ -94,12 +94,14 @@ fn list_dir(src: &dyn Source, l: &Layout, dir: &[u16], limit: Duration, g: &Guar
     src.list(dir, limit, g)
 }
 
-/// After a failed listing: is it the disk that went away?
+/// After a failed listing: is it the disk that went away? "Not found" too may be the disk: each
+/// listing opens the root by its path again, and Windows answers that once the volume is gone.
 pub fn gone(src: &dyn Source, f: Fail, g: &Guard) -> Option<Halt> {
+    use windows_sys::Win32::Foundation::{ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND};
     match f {
         Fail::HelperGone => Some(Halt::HelperGone),
         Fail::HelperStuck => Some(Halt::HelperStuck),
-        Fail::Os(c) if disk_gone_code(c) => match src.root_answers(g) {
+        Fail::Os(c) if disk_gone_code(c) || matches!(c, ERROR_FILE_NOT_FOUND | ERROR_PATH_NOT_FOUND) => match src.root_answers(g) {
             Answer::Same => None,
             Answer::Gone(e) => Some(Halt::SourceGone(e)),
             Answer::Other => Some(Halt::SourceGone(c)),
