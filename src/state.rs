@@ -437,6 +437,29 @@ pub struct Replay {
     pub log_end: u64,
 }
 
+impl Replay {
+    /// A completed copy can have a numbered name or be in the partly recovered folder.
+    /// A missing or replaced copy needs another pass. A check that failed can be retried.
+    pub(crate) fn recheck(&mut self, mut holds: impl FnMut(&[u16], u64) -> Result<bool, u32>) -> Result<u64, u32> {
+        let mut redone = 0;
+        for (it, o) in self.items.iter().zip(&mut self.outcomes) {
+            if it.kind != Kind::File {
+                continue;
+            }
+            let name = match o.as_ref() {
+                Some(Outcome::Done { name }) => name.as_deref().unwrap_or(&it.rel),
+                Some(Outcome::Partly(p)) => &p.name,
+                _ => continue,
+            };
+            if !win::clean_rel(name, 32_767) || !holds(name, it.size)? {
+                *o = None;
+                redone += 1;
+            }
+        }
+        Ok(redone)
+    }
+}
+
 /// The complete lines of a file (a torn last line dropped), each with the byte offset after its
 /// newline, or Err with the first that is not UTF-8.
 fn lines(b: &[u8]) -> Result<Vec<(&str, usize)>, String> {

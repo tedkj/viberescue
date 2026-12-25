@@ -2627,7 +2627,21 @@ fn prepare_resume(world: Arc<dyn World>, mut meta: Meta, dir: &Path, hwnd: isize
         state::Bad::Unreadable(e) => Again::Refused(format!("The rescue's log cannot be read right now ({e}), so it was not resumed and nothing was changed. Once it can be read, press Resume.")),
         state::Bad::Garbled(e) => Again::Damaged(format!("The rescue's state is damaged ({e}): it cannot be resumed.")),
     })?;
-    let replay = state::replay(&capped(files.as_path(), state::FILES_CAP)?, &log_bytes).map_err(|e| Again::Damaged(format!("The rescue's state is damaged ({e}): it cannot be resumed.")))?;
+    let mut replay = state::replay(&capped(files.as_path(), state::FILES_CAP)?, &log_bytes).map_err(|e| Again::Damaged(format!("The rescue's state is damaged ({e}): it cannot be resumed.")))?;
+    // A share can keep its marker while losing copies. Give each lookup its own time
+    // limit so that a long list of healthy files can take longer than one disk operation.
+    let job_dir = meta.dest_dir();
+    let g = Guard::new();
+    g.bind_reader();
+    crate::source::watchdog(g.clone());
+    let checked = replay.recheck(|name, size| {
+        g.begin(check, true);
+        let held = crate::dest::holds_output(&win::join(&job_dir, name), size);
+        g.end();
+        held
+    });
+    g.done.store(true, Ordering::SeqCst);
+    checked.map_err(|e| Again::Refused(format!("A saved file on the destination could not be checked ({}). Once it can be read, press Resume.", crate::host::error_text(e))))?;
     let slot: Option<Slot> = if meta.helper {
         match world.start_helper(&root, hwnd, &AtomicBool::new(false)) {
             helper::Start::Ready(s) => Some(Arc::new(Mutex::new(Some(s)))),

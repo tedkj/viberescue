@@ -127,6 +127,18 @@ fn os_create(path: &[u16], access: u32, share: u32, disposition: u32, flags: u32
     Handle::valid(h).ok_or_else(win::last_error)
 }
 
+/// The window records the copy's size but no file identity. Ask for attributes only,
+/// including for read-only copies, and look at a link itself.
+pub(crate) fn holds_output(path: &[u16], size: u64) -> Result<bool, u32> {
+    let h = match os_create(path, FILE_READ_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS) {
+        Ok(h) => h,
+        Err(ERROR_FILE_NOT_FOUND | ERROR_PATH_NOT_FOUND) => return Ok(false),
+        Err(e) => return Err(e),
+    };
+    let (len, _, _, _, attrs) = win::handle_basics(&h).ok_or_else(win::last_error)?;
+    Ok(attrs & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT) == 0 && len == size)
+}
+
 /// A verbatim path as Windows' native one (`\\?\` → `\??\`), for a rename through a handle.
 pub fn nt_path(verbatim: &[u16]) -> Vec<u16> {
     let mut v = verbatim.to_vec();

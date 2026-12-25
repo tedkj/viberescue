@@ -1042,11 +1042,12 @@ fn scan_temps(d: &HeldDest) -> (u64, u64, bool) {
 /// How the destination answers for a file the record says is done.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum DoneProof {
-    /// The very file this command line placed (identity, size and time as it recorded them), or,
-    /// for a file the window placed (no identity kept), one of the recorded size.
+    /// The very file this command line placed (identity, size and time as it recorded them).
     Proved,
     /// The window placed it and kept no identity: trusted on its size, as the window trusts it.
     BySize,
+    /// The destination did not answer this time.
+    Retry(u32),
     /// Not there as recorded: copied again (never over the file that is there).
     Not,
 }
@@ -1061,15 +1062,27 @@ fn holds_done(d: &HeldDest, rel: &[u16], size: u64, placed: &HashMap<String, Pla
         return DoneProof::Not;
     }
     let Some((last, up)) = parts.split_last() else { return DoneProof::Not };
-    let Ok(dir) = d.0.folder(up, false) else { return DoneProof::Not };
-    let Ok((h, _)) = nt_open(dir.0, last, FILE_READ_ATTRIBUTES | SYNCHRONIZE, SHARE_ALL, FILE_OPEN, FILE_NON_DIRECTORY_FILE | FILE_OPEN_REPARSE_POINT | FILE_SYNCHRONOUS_IO_NONALERT) else { return DoneProof::Not };
-    if plain_file(&h).is_err() {
-        return DoneProof::Not;
+    let failed = |e| match e {
+        ERROR_FILE_NOT_FOUND | ERROR_PATH_NOT_FOUND | ERROR_DIRECTORY | LINK_MET => DoneProof::Not,
+        _ => DoneProof::Retry(e),
+    };
+    let dir = match d.0.folder(up, false) {
+        Ok(dir) => dir,
+        Err(e) => return failed(e),
+    };
+    let (h, _) = match nt_open(dir.0, last, FILE_READ_ATTRIBUTES | SYNCHRONIZE, SHARE_ALL, FILE_OPEN, FILE_NON_DIRECTORY_FILE | FILE_OPEN_REPARSE_POINT | FILE_SYNCHRONOUS_IO_NONALERT) {
+        Ok(x) => x,
+        Err(e) => return failed(e),
+    };
+    if let Err(e) = plain_file(&h) {
+        // A hard link or placeholder is not a copy we trust.
+        return if e == ERROR_ACCESS_DENIED { DoneProof::Not } else { failed(e) };
     }
-    let Some((len, _, _, mtime, _)) = win::handle_basics(&h) else { return DoneProof::Not };
+    let Some((len, _, _, mtime, _)) = win::handle_basics(&h) else { return DoneProof::Retry(win::last_error()) };
     match placed.get(&placed_key(&parts)) {
         Some(p) => {
-            let same = win::handle_ident(&h).is_some_and(|i| i.serial == p.serial && i.id == p.id) && len == p.size && mtime == p.mtime;
+            let Some(i) = win::handle_ident(&h) else { return DoneProof::Retry(win::last_error()) };
+            let same = i.serial == p.serial && i.id == p.id && len == p.size && mtime == p.mtime;
             if same { DoneProof::Proved } else { DoneProof::Not }
         }
         None if len == size => DoneProof::BySize,
@@ -2817,29 +2830,17 @@ fn ready_resume(s: &Services, protected: &Protected, job_id: &str, skip_denied: 
     let (temps_listed, temps_unlisted, temps_cut) = scan_temps(&held);
     // Done is done only when the destination holds it as recorded (the very file this command
     // line placed): else it is copied again.
-    let (mut redone, mut kept, mut by_size) = (0u64, 0u64, 0u64);
-    for (i, it) in replay.items.iter().enumerate() {
-        let name: Option<Vec<u16>> = match &replay.outcomes[i] {
-            Some(ItemOutcome::Done { name }) => Some(name.as_ref().map_or_else(|| it.rel.clone(), |n| n.to_vec())),
-            Some(ItemOutcome::Partly(p)) => Some(p.name.clone()),
-            _ => None,
-        };
-        if let Some(n) = name
-            && it.kind == ItemKind::File
-        {
-            match holds_done(&held, &n, it.size, &placed_map) {
-                DoneProof::Proved => kept += 1,
-                DoneProof::BySize => {
-                    kept += 1;
-                    by_size += 1;
-                }
-                DoneProof::Not => {
-                    replay.outcomes[i] = None;
-                    redone += 1;
-                }
-            }
+    let (mut kept, mut by_size) = (0u64, 0u64);
+    let redone = replay.recheck(|name, size| {
+        match holds_done(&held, name, size, &placed_map) {
+            DoneProof::Proved => {}
+            DoneProof::BySize => by_size += 1,
+            DoneProof::Not => return Ok(false),
+            DoneProof::Retry(e) => return Err(e),
         }
-    }
+        kept += 1;
+        Ok(true)
+    }).map_err(|e| Failure::new("io", "A saved file could not be checked. Try again once the destination answers.").with_detail(crate::host::error_text(e)))?;
     let root = src_now.facts.local.final_path.clone();
     let source = Arc::new(HeldSource::new(root, src_now.facts.local.ident)?);
     meta.source.volume_guid = win::lossy(&src_now.facts.vol_guid);
