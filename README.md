@@ -190,6 +190,12 @@ file (its identity, size and time); a command-line job whose record of placed fi
 refused (`records`); files the window placed are trusted on their size, as the window trusts them,
 and the summary says how many.
 
+**Finish interrupted rescues in this version before starting an older VibeRescue window.**
+If a file changed size between the folder listing and the copy, this version records how many
+bytes it saved. An older window can treat that record as damaged and delete the information
+needed to resume as soon as it opens. The files already copied stay in place. This version
+can resume older jobs using the size from the original listing.
+
 ### Running in the background
 
 A background run (`start run` or `start resume`) leaves the terminal's job when the job allows it,
