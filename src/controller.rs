@@ -2250,13 +2250,30 @@ impl From<&str> for Again {
 /// checks' deadline on the guard, and the watchdog cancels what is still waiting past it.
 pub(crate) struct Watch {
     pub(crate) g: Arc<Guard>,
+    state: Arc<Mutex<WatchState>>,
+}
+
+struct WatchState {
     deadline: Instant,
+    finished: bool,
+    given_up: bool,
 }
 
 impl Watch {
+    /// Each saved copy gets its own deadline. After a late answer, leave the rest alone.
+    fn next_copy(&self, limit: Duration) -> Result<(), u32> {
+        let mut state = lock(&self.state);
+        if state.given_up {
+            return Err(windows_sys::Win32::Foundation::ERROR_CANCELLED);
+        }
+        state.deadline = Instant::now() + limit;
+        Ok(())
+    }
+
     /// One operation on the disks (its synchronous I/O cancelled at the deadline).
     pub(crate) fn op<R>(&self, f: impl FnOnce() -> R) -> R {
-        self.g.begin(self.deadline.saturating_duration_since(Instant::now()).max(Duration::from_millis(1)), true);
+        let deadline = lock(&self.state).deadline;
+        self.g.begin(deadline.saturating_duration_since(Instant::now()).max(Duration::from_millis(1)), true);
         let r = f();
         self.g.end();
         r
@@ -2277,40 +2294,48 @@ pub(crate) fn watched<T: Send + 'static>(waiting: &Arc<AtomicUsize>, limit: Dura
     if waiting.load(Ordering::SeqCst) > 0 {
         return Err(RESUME_STILL_WAITING.into());
     }
-    // (finished, given up on): whoever comes second settles the count.
-    let fate = Arc::new(Mutex::new((false, false)));
+    // Whoever comes second (finished or given up on) settles the count.
+    let fate = Arc::new(Mutex::new(WatchState { deadline: Instant::now() + limit, finished: false, given_up: false }));
     let (tx, rx) = channel();
     let (f2, w2) = (fate.clone(), waiting.clone());
     let spawned = std::thread::Builder::new().name("resume-check".into()).stack_size(1024 * 1024).spawn(move || {
         let g = Guard::new();
         g.bind_reader();
         crate::source::watchdog(g.clone());
-        let w = Watch { g: g.clone(), deadline: Instant::now() + limit };
+        let w = Watch { g: g.clone(), state: f2 };
         let r = checks(&w);
         g.done.store(true, Ordering::SeqCst);
-        let mut f = lock(&f2);
-        f.0 = true;
-        if f.1 {
+        let mut f = lock(&w.state);
+        f.finished = true;
+        if f.given_up {
             w2.fetch_sub(1, Ordering::SeqCst);
+            return;
         }
-        drop(f);
         let _ = tx.send(r);
     });
     if spawned.is_err() {
         return Err(RESUME_HUNG.into());
     }
-    match rx.recv_timeout(limit + Duration::from_millis(500)) {
-        Ok(r) => Ok(r),
-        Err(_) => {
-            let mut f = lock(&fate);
-            if !f.0 {
-                f.1 = true;
-                waiting.fetch_add(1, Ordering::SeqCst);
-            }
-            drop(f);
-            // It may have come in just now.
-            rx.try_recv().map_err(|_| RESUME_HUNG.into())
+    let grace = Duration::from_millis(500);
+    let mut wait = limit + grace;
+    loop {
+        let err = match rx.recv_timeout(wait) {
+            Ok(r) => return Ok(r),
+            Err(e) => e,
+        };
+        let mut f = lock(&fate);
+        // A new lookup may have started while we waited. Only its remaining time counts.
+        wait = (f.deadline + grace).saturating_duration_since(Instant::now());
+        if err == RecvTimeoutError::Timeout && !wait.is_zero() {
+            continue;
         }
+        if !f.finished {
+            f.given_up = true;
+            waiting.fetch_add(1, Ordering::SeqCst);
+        }
+        drop(f);
+        // It may have come in just now.
+        return rx.try_recv().map_err(|_| RESUME_HUNG.into());
     }
 }
 
@@ -2627,21 +2652,9 @@ fn prepare_resume(world: Arc<dyn World>, mut meta: Meta, dir: &Path, hwnd: isize
         state::Bad::Unreadable(e) => Again::Refused(format!("The rescue's log cannot be read right now ({e}), so it was not resumed and nothing was changed. Once it can be read, press Resume.")),
         state::Bad::Garbled(e) => Again::Damaged(format!("The rescue's state is damaged ({e}): it cannot be resumed.")),
     })?;
-    let mut replay = state::replay(&capped(files.as_path(), state::FILES_CAP)?, &log_bytes).map_err(|e| Again::Damaged(format!("The rescue's state is damaged ({e}): it cannot be resumed.")))?;
-    // A share can keep its marker while losing copies. Give each lookup its own time
-    // limit so that a long list of healthy files can take longer than one disk operation.
+    let replay = state::replay(&capped(files.as_path(), state::FILES_CAP)?, &log_bytes).map_err(|e| Again::Damaged(format!("The rescue's state is damaged ({e}): it cannot be resumed.")))?;
     let job_dir = meta.dest_dir();
-    let g = Guard::new();
-    g.bind_reader();
-    crate::source::watchdog(g.clone());
-    let checked = replay.recheck(|name, size| {
-        g.begin(check, true);
-        let held = crate::dest::holds_output(&win::join(&job_dir, name), size);
-        g.end();
-        held
-    });
-    g.done.store(true, Ordering::SeqCst);
-    checked.map_err(|e| Again::Refused(format!("A saved file on the destination could not be checked ({}). Once it can be read, press Resume.", crate::host::error_text(e))))?;
+    let replay = recheck_saved(waiting, check, replay, move |name, size| crate::dest::holds_output(&win::join(&job_dir, name), size))?;
     let slot: Option<Slot> = if meta.helper {
         match world.start_helper(&root, hwnd, &AtomicBool::new(false)) {
             helper::Start::Ready(s) => Some(Arc::new(Mutex::new(Some(s)))),
@@ -2655,6 +2668,18 @@ fn prepare_resume(world: Arc<dyn World>, mut meta: Meta, dir: &Path, hwnd: isize
     meta.source.volume_guid = win::lossy(&vol);
     let kind = meta.kind;
     Ok(Ready { meta, kind, src_root: root, source, dest, slot, replay: Some(replay), note: Some("Resumed: every part found on the destination is checked against its hashes before it is trusted.".into()), lock, disk, src_disks: kept.src_disks })
+}
+
+/// A share can keep its marker while losing copies. One worker checks the list so that
+/// even a lookup that ignores cancellation cannot hold up the Resume offer.
+fn recheck_saved(waiting: &Arc<AtomicUsize>, check: Duration, mut replay: Replay, mut holds: impl FnMut(&[u16], u64) -> Result<bool, u32> + Send + 'static) -> Result<Replay, Again> {
+    watched(waiting, check, move |w| {
+        replay.recheck(|name, size| {
+            w.next_copy(check)?;
+            w.op(|| holds(name, size))
+        }).map_err(|e| Again::Refused(format!("A saved file on the destination could not be checked ({}). Once it can be read, press Resume.", crate::host::error_text(e))))?;
+        Ok(replay)
+    })?
 }
 
 /// What Save report answers for a folder on the source's disk.
