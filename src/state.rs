@@ -367,8 +367,20 @@ pub fn item_line(id: u32, it: &Item) -> String {
     format!("{id} {} {} {:x} {:x} {:x} {:x} {:x} {}\n", it.tier, it.kind.letter(), it.size, it.attrs, it.ctime, it.atime, it.mtime, win::units_hex(&it.rel))
 }
 
+// A walk or log can have millions of lines. Borrow one line's fields at a time,
+// and reject an extra field instead of ignoring it when the array is full.
+fn fields<'a, 'b>(line: &'a str, slots: &'b mut [&'a str]) -> Option<&'b [&'a str]> {
+    let mut n = 0;
+    for word in line.split(' ') {
+        *slots.get_mut(n)? = word;
+        n += 1;
+    }
+    Some(&slots[..n])
+}
+
 fn parse_item(l: &str) -> Option<(u32, Item)> {
-    let f: Vec<&str> = l.split(' ').collect();
+    let mut slots = [""; 9];
+    let f = fields(l, &mut slots)?;
     if f.len() != 9 {
         return None;
     }
@@ -409,10 +421,14 @@ pub(crate) fn outcome_line_sized(id: u32, o: &Outcome, length: Option<u64>) -> S
 }
 
 fn parse_outcome(l: &str) -> Option<(u32, Outcome, Option<u64>)> {
-    let mut f: Vec<&str> = l.split(' ').collect();
-    let size = match (f.get(1).copied()?, f.len()) {
-        ("done", 4) | ("partly", 6) => Some(u64::from_str_radix(f.pop()?, 16).ok()?),
-        _ => None,
+    let mut slots = [""; 6];
+    let f = fields(l, &mut slots)?;
+    let (f, size) = match (f.get(1).copied()?, f.len()) {
+        ("done", 4) | ("partly", 6) => {
+            let (last, rest) = f.split_last()?;
+            (rest, Some(u64::from_str_radix(last, 16).ok()?))
+        }
+        _ => (f, None),
     };
     let id: u32 = f.first()?.parse().ok()?;
     let o = match (f.get(1).copied()?, f.len()) {
@@ -473,16 +489,14 @@ impl Replay {
 
 /// The complete lines of a file (a torn last line dropped), each with the byte offset after its
 /// newline, or Err with the first that is not UTF-8.
-fn lines(b: &[u8]) -> Result<Vec<(&str, usize)>, String> {
+fn lines(b: &[u8]) -> Result<impl Iterator<Item = (&str, usize)>, String> {
     let end = b.iter().rposition(|&c| c == b'\n').map_or(0, |i| i + 1);
     let text = std::str::from_utf8(&b[..end]).map_err(|_| "a line that is not text".to_string())?;
-    let mut out = Vec::new();
     let mut at = 0;
-    for l in text.split_inclusive('\n') {
+    Ok(text.split_inclusive('\n').map(move |l| {
         at += l.len();
-        out.push((l.trim_end_matches('\n').trim_end_matches('\r'), at));
-    }
-    Ok(out)
+        (l.trim_end_matches('\n').trim_end_matches('\r'), at)
+    }))
 }
 
 /// Files + log as they were written. Err: a line that is not torn and does not parse.
@@ -492,7 +506,8 @@ pub fn replay(files: &[u8], log: &[u8]) -> Result<Replay, String> {
     let mut listed: Vec<u32> = Vec::new();
     for (l, end) in lines(files)? {
         if let Some(rest) = l.strip_prefix("W ").or_else(|| l.strip_prefix("D ")) {
-            let f: Vec<&str> = rest.split(' ').collect();
+            let mut slots = [""; 3];
+            let f = fields(rest, &mut slots).ok_or("a batch line that is not in shape")?;
             let walk = l.starts_with('W');
             if f.len() != if walk { 2 } else { 3 } {
                 return Err("a batch line that is not in shape".into());
