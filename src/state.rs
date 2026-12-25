@@ -393,9 +393,14 @@ pub fn batch_end(tier: u8, count: usize, folder: Option<u32>) -> String {
 
 /// An outcome's line in the log.
 pub fn outcome_line(id: u32, o: &Outcome) -> String {
+    outcome_line_sized(id, o, None)
+}
+
+pub(crate) fn outcome_line_sized(id: u32, o: &Outcome, length: Option<u64>) -> String {
+    let size = length.map_or_else(String::new, |len| format!(" {len:x}"));
     match o {
-        Outcome::Done { name } => format!("{id} done {}\n", name.as_ref().map_or("-".into(), |n| win::units_hex(n))),
-        Outcome::Partly(p) => format!("{id} partly {} {} {}\n", win::units_hex(&p.name), ranges(&p.bad), ranges(&p.skipped)),
+        Outcome::Done { name } => format!("{id} done {}{size}\n", name.as_ref().map_or("-".into(), |n| win::units_hex(n))),
+        Outcome::Partly(p) => format!("{id} partly {} {} {}{size}\n", win::units_hex(&p.name), ranges(&p.bad), ranges(&p.skipped)),
         Outcome::Deferred { have, why, code } => format!("{id} defer {} {code} {have:x}\n", why.word()),
         Outcome::Not { why, code, pass } => format!("{id} not {} {code} {pass}\n", why.word()),
         Outcome::Listed => format!("{id} listed\n"),
@@ -403,8 +408,12 @@ pub fn outcome_line(id: u32, o: &Outcome) -> String {
     }
 }
 
-fn parse_outcome(l: &str) -> Option<(u32, Outcome)> {
-    let f: Vec<&str> = l.split(' ').collect();
+fn parse_outcome(l: &str) -> Option<(u32, Outcome, Option<u64>)> {
+    let mut f: Vec<&str> = l.split(' ').collect();
+    let size = match (f.get(1).copied()?, f.len()) {
+        ("done", 4) | ("partly", 6) => Some(u64::from_str_radix(f.pop()?, 16).ok()?),
+        _ => None,
+    };
     let id: u32 = f.first()?.parse().ok()?;
     let o = match (f.get(1).copied()?, f.len()) {
         ("done", 3) => Outcome::Done { name: if f[2] == "-" { None } else { Some(win::units_unhex(f[2]).filter(|n| !n.is_empty())?.into_boxed_slice()) } },
@@ -415,7 +424,7 @@ fn parse_outcome(l: &str) -> Option<(u32, Outcome)> {
         ("link", 3) => Outcome::Link(if f[2] == "-" { Box::default() } else { win::units_unhex(f[2]).filter(|n| !n.is_empty())?.into_boxed_slice() }),
         _ => return None,
     };
-    Some((id, o))
+    Some((id, o, size))
 }
 
 /// The second pass began (a log line of its own).
@@ -428,6 +437,8 @@ pub struct Replay {
     /// Tiers whose walk ended (a `W` line).
     pub walked: Vec<u8>,
     pub outcomes: Vec<Option<Outcome>>,
+    /// Only copies whose length differed from the walk. A retry still needs the original listing.
+    pub(crate) lengths: std::collections::HashMap<usize, u64>,
     pub pass2: bool,
     /// Where each file's good part ends: the files list after its last complete batch, the log
     /// after its last whole line. A resumed job cuts both back to these before it appends (a
@@ -442,7 +453,7 @@ impl Replay {
     /// A missing or replaced copy needs another pass. A check that failed can be retried.
     pub(crate) fn recheck(&mut self, mut holds: impl FnMut(&[u16], u64) -> Result<bool, u32>) -> Result<u64, u32> {
         let mut redone = 0;
-        for (it, o) in self.items.iter().zip(&mut self.outcomes) {
+        for (i, (it, o)) in self.items.iter().zip(&mut self.outcomes).enumerate() {
             if it.kind != Kind::File {
                 continue;
             }
@@ -451,7 +462,7 @@ impl Replay {
                 Some(Outcome::Partly(p)) => &p.name,
                 _ => continue,
             };
-            if !win::clean_rel(name, 32_767) || !holds(name, it.size)? {
+            if !win::clean_rel(name, 32_767) || !holds(name, self.lengths.get(&i).copied().unwrap_or(it.size))? {
                 *o = None;
                 redone += 1;
             }
@@ -519,7 +530,12 @@ pub fn replay(files: &[u8], log: &[u8]) -> Result<Replay, String> {
             r.pass2 = true;
             continue;
         }
-        let (id, o) = parse_outcome(l).ok_or_else(|| format!("a log line that is not in shape: {}", l.chars().take(40).collect::<String>()))?;
+        let (id, o, size) = parse_outcome(l).ok_or_else(|| format!("a log line that is not in shape: {}", l.chars().take(40).collect::<String>()))?;
+        if let Some(len) = size {
+            r.lengths.insert(id as usize, len);
+        } else {
+            r.lengths.remove(&(id as usize));
+        }
         match r.outcomes.get_mut(id as usize) {
             Some(slot) => *slot = Some(o),
             None => return Err(format!("a log line for item {id}, which was never walked")),

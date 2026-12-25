@@ -116,8 +116,12 @@ pub struct Recorder {
 
 impl Recorder {
     pub fn record(&self, id: u32, o: Outcome) {
-        let line = crate::state::outcome_line(id, &o);
-        self.model.lock().set(id, o);
+        self.record_sized(id, o, None);
+    }
+
+    fn record_sized(&self, id: u32, o: Outcome, length: Option<u64>) {
+        let line = crate::state::outcome_line_sized(id, &o, length);
+        self.model.lock().set_sized(id, o, length);
         self.log.lock().unwrap_or_else(|e| e.into_inner()).write(&line);
     }
 
@@ -762,6 +766,6 @@ impl W {
             self.cfg.rec.model.lock().notes.push((c.id, crate::job::Note::SidecarLeft));
         }
         let o = if partly { Outcome::Partly(Box::new(crate::job::Partly { bad: crate::job::coalesce(c.bad), skipped: crate::job::coalesce(c.skipped), name })) } else { Outcome::Done { name: (name != c.item.rel).then(|| name.into_boxed_slice()) } };
-        self.cfg.rec.record(c.id, o);
+        self.cfg.rec.record_sized(c.id, o, (c.size != c.item.size).then_some(c.size));
     }
 }

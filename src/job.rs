@@ -301,6 +301,10 @@ impl Model {
 
     /// What became of item `id` (replacing what was said before; counts follow).
     pub fn set(&mut self, id: u32, o: Outcome) {
+        self.set_sized(id, o, None);
+    }
+
+    pub(crate) fn set_sized(&mut self, id: u32, o: Outcome, length: Option<u64>) {
         let i = id as usize;
         if i >= self.items.len() {
             return;
@@ -309,7 +313,14 @@ impl Model {
         if let Some(old) = self.out[i].take() {
             self.count(tier, kind, size, &old, -1);
         }
-        self.count(tier, kind, size, &o, 1);
+        if let Some(len) = length && kind == Kind::File && matches!(o, Outcome::Done { .. } | Outcome::Partly(_)) {
+            self.items[i].size = len;
+            self.bytes_total = self.bytes_total - size + len;
+            if let Some(c) = self.tier_mut(tier) {
+                c.bytes = c.bytes - size + len;
+            }
+        }
+        self.count(tier, kind, self.items[i].size, &o, 1);
         self.out[i] = Some(o);
     }
 

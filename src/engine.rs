@@ -589,7 +589,7 @@ impl Ctx {
                 m.add(r.items.clone());
                 for (i, o) in r.outcomes.iter().enumerate() {
                     if let Some(o) = o {
-                        m.set(i as u32, o.clone());
+                        m.set_sized(i as u32, o.clone(), r.lengths.get(&i).copied());
                     }
                 }
                 for t in &r.walked {
