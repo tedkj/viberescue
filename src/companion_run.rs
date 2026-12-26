@@ -89,7 +89,7 @@
 
 use crate::cli_core::{self as core, Failure, J};
 use crate::cli_guard::{self as guard, Checked, Protected};
-use crate::companion::{self as comp, Services, Strict};
+use crate::companion::{self as comp, Services, Strict, obj};
 use crate::controller::SrcFacts;
 use crate::engine::{Event, Pause, Setup};
 use crate::identity::{self, Place, Verdict};
@@ -109,11 +109,6 @@ use windows_sys::Win32::Foundation::HANDLE;
 use windows_sys::Wdk::Storage::FileSystem::{FILE_CREATE, FILE_DIRECTORY_FILE, FILE_OPEN_FOR_BACKUP_INTENT, FILE_NO_INTERMEDIATE_BUFFERING, FILE_NON_DIRECTORY_FILE, FILE_OPEN, FILE_OPEN_IF, FILE_OPEN_REPARSE_POINT, FILE_SYNCHRONOUS_IO_NONALERT, FILE_WRITE_THROUGH};
 use windows_sys::Win32::Foundation::{ERROR_ACCESS_DENIED, ERROR_ALREADY_EXISTS, ERROR_DEV_NOT_EXIST, ERROR_DIRECTORY, ERROR_FILE_NOT_FOUND, ERROR_INVALID_NAME, ERROR_PATH_NOT_FOUND, GENERIC_READ, GENERIC_WRITE};
 use windows_sys::Win32::Storage::FileSystem::{DELETE, FILE_ADD_FILE, FILE_ADD_SUBDIRECTORY, FILE_APPEND_DATA, FILE_LIST_DIRECTORY, FILE_READ_ATTRIBUTES, FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_TRAVERSE, SYNCHRONIZE};
-
-/// An object, keys in the order given.
-macro_rules! obj {
-    ($($k:literal => $v:expr),* $(,)?) => { J::Obj(vec![$(($k.to_string(), J::from($v))),*]) };
-}
 
 // ---------- limits ----------
 

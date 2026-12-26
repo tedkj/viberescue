@@ -86,10 +86,18 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+// Share the allocation code across the command line's many literal field names.
+#[inline(never)]
+pub(crate) fn field_name(key: &str) -> String {
+    key.to_owned()
+}
+
 /// An object in the order written.
 macro_rules! obj {
-    ($($k:literal => $v:expr),* $(,)?) => { J::Obj(vec![$(($k.to_string(), J::from($v))),*]) };
+    ($($k:literal => $v:expr),* $(,)?) => { J::Obj(vec![$(($crate::companion::field_name($k), J::from($v))),*]) };
 }
+
+pub(crate) use obj;
 
 /// A panic's one sentence (`internal`): nothing of the panic's own text, which may hold anything.
 pub const INTERNAL: &str = "Something went wrong inside VibeRescue; this is a bug.";
